@@ -6,6 +6,7 @@ const NAV = [
   { a: "/", texto: "Tablero", icono: "M3 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6H8v6H4a1 1 0 0 1-1-1z" },
   { a: "/reservas", texto: "Reservas", icono: "M4 6h14v13H4zM4 10h14M8 3v4M14 3v4" },
   { a: "/movimientos", texto: "Ingresos y gastos", icono: "M5 8h12l-3-3M17 14H5l3 3" },
+  { a: "/administracion", texto: "Administración", icono: "M4 6h14v13H4zM4 10h14M8 3v4M14 3v4M8 14h6" },
   { a: "/caja", texto: "Caja", icono: "M3 7h16v11H3zM3 11h16M7 15h3" },
   { a: "/reportes", texto: "Estados financieros", icono: "M5 19V9M11 19V4M17 19v-7" },
   { a: "/configuracion", texto: "Configuración", icono: "M11 7a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM11 2v3M11 17v3M2 11h3M17 11h3" },

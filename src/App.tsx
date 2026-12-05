@@ -11,6 +11,7 @@ import Movimientos from "./pages/Movimientos";
 import Caja from "./pages/Caja";
 import Reportes from "./pages/Reportes";
 import Configuracion from "./pages/Configuracion";
+import Administracion from "./pages/Administracion";
 
 function NuevaClave({ onListo }: { onListo: () => void }) {
   const [clave, setClave] = useState("");
@@ -122,6 +123,7 @@ function Puerta() {
         <Route path="reservas" element={<Reservas />} />
         <Route path="movimientos" element={<Movimientos />} />
         <Route path="caja" element={<Caja />} />
+        <Route path="administracion" element={<Administracion />} />
         <Route path="reportes" element={<Reportes />} />
         <Route path="configuracion" element={<Configuracion />} />
         <Route path="*" element={<Tablero />} />
