@@ -26,12 +26,21 @@ type Sql = ReturnType<typeof postgres>;
 
 async function leer(sql: Sql, clave: string) {
   const [f] = await sql`select valor from bnb.integraciones where clave = ${clave}`;
-  return f?.valor ?? null;
+  const v = f?.valor ?? null;
+  // Versiones anteriores guardaron el JSON como texto: se lee igual
+  if (typeof v === "string") {
+    try {
+      return JSON.parse(v);
+    } catch {
+      return null;
+    }
+  }
+  return v;
 }
 
 async function guardar(sql: Sql, clave: string, valor: unknown) {
   await sql`
-    insert into bnb.integraciones (clave, valor) values (${clave}, ${JSON.stringify(valor)}::jsonb)
+    insert into bnb.integraciones (clave, valor) values (${clave}, ${sql.json(valor as any)})
     on conflict (clave) do update set valor = excluded.valor, actualizado_en = now()`;
 }
 
@@ -156,7 +165,7 @@ async function sincronizar(sql: Sql) {
             ${llegada}, ${salida},
             ${r.guests?.adult_count ?? r.guests?.adults ?? null}, ${r.guests?.child_count ?? r.guests?.children ?? null},
             ${total}, ${Math.min(comision, total)}, ${String(fin.currency ?? "COP").toUpperCase()},
-            ${JSON.stringify(r)}::jsonb, ${inicio}
+            ${sql.json(r)}, ${inicio}
           )
           on conflict (hospitable_id) do update set
             codigo_plataforma = excluded.codigo_plataforma,
