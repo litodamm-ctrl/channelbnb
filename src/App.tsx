@@ -39,6 +39,44 @@ function NuevaClave({ onListo }: { onListo: () => void }) {
   );
 }
 
+// Enlace de activación: /activar?token=... (lo genera la función bnb-usuarios)
+function Activar() {
+  const [estado, setEstado] = useState<"verificando" | "clave" | "error">("verificando");
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const token = new URLSearchParams(window.location.search).get("token");
+    if (!token) {
+      setEstado("error");
+      setError("El enlace está incompleto.");
+      return;
+    }
+    supabase.auth.verifyOtp({ token_hash: token, type: "recovery" }).then(({ error: err }) => {
+      if (err) {
+        setEstado("error");
+        setError("El enlace venció o ya se usó. Pídele a un administrador uno nuevo.");
+      } else {
+        setEstado("clave");
+      }
+    });
+  }, []);
+
+  if (estado === "clave") return <NuevaClave onListo={() => window.location.replace("/")} />;
+  return (
+    <div className="flex min-h-screen items-center justify-center px-6">
+      <div className="w-full max-w-sm space-y-4">
+        <h1 className="font-display text-2xl font-bold">Activar tu cuenta</h1>
+        {estado === "verificando" ? <p className="text-sm text-gris">Verificando el enlace…</p> : <Aviso tipo="error">{error}</Aviso>}
+        {estado === "error" && (
+          <a className="btn btn-secundario" href="/">
+            Ir a la entrada
+          </a>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function Puerta() {
   const { sesion, miembro, cargando, error, salir } = useSesion();
   const [recuperando, setRecuperando] = useState(false);
@@ -50,6 +88,7 @@ function Puerta() {
     return () => data.subscription.unsubscribe();
   }, []);
 
+  if (window.location.pathname === "/activar") return <Activar />;
   if (recuperando) return <NuevaClave onListo={() => setRecuperando(false)} />;
   if (cargando) {
     return <p className="p-10 text-sm text-gris">Cargando BNB Admin…</p>;

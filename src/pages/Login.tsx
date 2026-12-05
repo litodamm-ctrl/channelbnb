@@ -38,7 +38,7 @@ export default function Login() {
       <div className="relative hidden overflow-hidden bg-puerta lg:block">
         {/* Fachadas de la calle: una franja por casa */}
         <div className="absolute inset-x-0 bottom-0 flex h-2/3 items-end gap-1.5 px-10">
-          {["#d9952b", "#b8326e", "#2f6fa3", "#3f9a83", "#d4644a", "#7a5aa6", "#c9b037", "#2e8a9b", "#a5492d", "#5d8a3a"].map((c, i) => (
+          {["#d9952b", "#b8326e", "#2f6fa3", "#3f9a83", "#d4644a", "#7a5aa6"].map((c, i) => (
             <div
               key={c}
               className="flex-1 rounded-t-[999px]"
@@ -48,7 +48,7 @@ export default function Login() {
         </div>
         <div className="relative px-12 pt-14">
           <p className="font-display text-5xl font-bold leading-[1.05] text-white">
-            Diez casas,
+            Todas las casas,
             <br />
             una sola caja.
           </p>

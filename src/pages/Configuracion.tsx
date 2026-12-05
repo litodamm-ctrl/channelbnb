@@ -589,13 +589,30 @@ function Usuarios() {
     return datosDe(r) as Miembro[];
   }, []);
 
+  const [enlace, setEnlace] = useState<{ nombre: string; url: string } | null>(null);
+  const [invitando, setInvitando] = useState(false);
+
   async function agregar(e: FormEvent) {
     e.preventDefault();
-    const { error } = await supabase.rpc("agregar_miembro", { p_email: f.email.trim(), p_nombre: f.nombre.trim(), p_rol: f.rol });
-    if (error) return avisar(mensajeError(error), "error");
-    setF({ email: "", nombre: "", rol: "operador" });
-    avisar("Usuario autorizado");
-    recargar();
+    setInvitando(true);
+    try {
+      const { data, error } = await supabase.functions.invoke("bnb-usuarios", {
+        body: { accion: "invitar", email: f.email.trim(), nombre: f.nombre.trim(), rol: f.rol, origen: window.location.origin },
+      });
+      if (error) {
+        const detalle = await (error as any).context?.json?.().catch(() => null);
+        throw new Error(detalle?.error ?? error.message);
+      }
+      if (data?.error) throw new Error(data.error);
+      setEnlace({ nombre: f.nombre.trim(), url: data.enlace });
+      setF({ email: "", nombre: "", rol: "operador" });
+      avisar("Usuario invitado");
+      recargar();
+    } catch (err) {
+      avisar(mensajeError(err), "error");
+    } finally {
+      setInvitando(false);
+    }
   }
 
   async function desactivar(m: Miembro) {
@@ -649,9 +666,34 @@ function Usuarios() {
             <option value="contador">Contador</option>
             <option value="admin">Administrador</option>
           </select>
-          <button className="btn btn-secundario">Autorizar usuario</button>
-          <p className="w-full text-xs text-gris">La persona debe tener ya una cuenta creada en Supabase con ese correo.</p>
+          <button className="btn btn-secundario" disabled={invitando}>
+            {invitando ? "Invitando…" : "Invitar usuario"}
+          </button>
+          <p className="w-full text-xs text-gris">
+            Si la persona no tiene cuenta, se crea. Recibirás un enlace de un solo uso para que ella cree su contraseña.
+          </p>
         </form>
+      )}
+      {enlace && (
+        <div className="space-y-2 border-t border-linea px-4 py-3 text-sm">
+          <p>
+            Envíale este enlace a <strong>{enlace.nombre}</strong>. Sirve una sola vez y vence en unas horas.
+          </p>
+          <input className="campo" readOnly value={enlace.url} onFocus={(e) => e.target.select()} />
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className="btn btn-secundario" onClick={() => navigator.clipboard.writeText(enlace.url).then(() => avisar("Enlace copiado"))}>
+              Copiar enlace
+            </button>
+            <a
+              className="btn btn-secundario"
+              target="_blank"
+              rel="noreferrer"
+              href={`https://wa.me/?text=${encodeURIComponent(`Hola ${enlace.nombre}, este es tu acceso a BNB Admin. Ábrelo y crea tu contraseña: ${enlace.url}`)}`}
+            >
+              Enviar por WhatsApp
+            </a>
+          </div>
+        </div>
       )}
     </Seccion>
   );
