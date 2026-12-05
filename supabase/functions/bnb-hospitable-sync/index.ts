@@ -75,6 +75,15 @@ const ESTADOS: Record<string, string> = {
   canceled: "cancelada",
 };
 
+// Estado de la app a partir del estado de Hospitable. Un "checkpoint" anulado no es una reserva.
+function estadoDe(r: any): string {
+  const actual = r.reservation_status?.current ?? {};
+  const categoria = String(actual.category ?? r.status ?? "").toLowerCase().replace(/\s+/g, "_");
+  const sub = String(actual.sub_category ?? "").toLowerCase();
+  if (sub === "voided" || sub === "declined" || sub === "expired") return "cancelada";
+  return ESTADOS[categoria] ?? "nueva";
+}
+
 function canalDe(plataforma: string): string {
   const p = (plataforma ?? "").toLowerCase();
   if (p.includes("airbnb")) return "airbnb";
@@ -128,66 +137,82 @@ async function sincronizar(sql: Sql) {
   const desde = new Date(hoy.getTime() - 365 * 86_400_000).toISOString().slice(0, 10);
   const hasta = new Date(hoy.getTime() + 365 * 86_400_000).toISOString().slice(0, 10);
 
-  let recibidas = 0;
-  for (const casa of casas) {
-    const reservas = await todo(token, "/reservations", [
-      ["properties[]", casa.hospitable_property_id],
-      ["start_date", desde],
-      ["end_date", hasta],
-      ["include", "financials,guest"],
-    ]);
-    await sql.begin(async (tx) => {
-      for (const r of reservas) {
-        const llegada = String(r.arrival_date ?? r.check_in ?? "").slice(0, 10);
-        const salida = String(r.departure_date ?? r.check_out ?? "").slice(0, 10);
-        if (!r.id || !/^\d{4}-\d{2}-\d{2}$/.test(llegada) || !(salida > llegada)) continue;
+  // Trae las reservas de todas las casas en paralelo y las guarda por lotes (la función tiene tiempo limitado)
+  const porCasa = await Promise.all(
+    casas.map(async (casa: any) => ({
+      casa,
+      reservas: await todo(token, "/reservations", [
+        ["properties[]", casa.hospitable_property_id],
+        ["start_date", desde],
+        ["end_date", hasta],
+        ["include", "financials,guest"],
+      ]),
+    }))
+  );
 
-        const fin = r.financials ?? {};
-        const tarifas = Array.isArray(fin.host?.host_fees) ? fin.host.host_fees : fin.host?.host_fees ? [fin.host.host_fees] : [];
-        const comision = Math.abs(pesos(tarifas.reduce((s: number, t: any) => s + monto(t), 0)));
-        const neto = pesos(monto(fin.host?.revenue));
-        const total = Math.max(0, Math.round((neto + comision) * 100) / 100);
-        const categoria = String(r.reservation_status?.current?.category ?? r.status ?? "")
-          .toLowerCase()
-          .replace(/\s+/g, "_");
-        const g = r.guest ?? {};
-        const telefono = Array.isArray(g.phone_numbers) ? g.phone_numbers[0] : g.phone ?? null;
+  const filas: Record<string, unknown>[] = [];
+  for (const { casa, reservas } of porCasa) {
+    for (const r of reservas) {
+      const llegada = String(r.arrival_date ?? r.check_in ?? "").slice(0, 10);
+      const salida = String(r.departure_date ?? r.check_out ?? "").slice(0, 10);
+      if (!r.id || !/^\d{4}-\d{2}-\d{2}$/.test(llegada) || !(salida > llegada)) continue;
 
-        await tx`
-          insert into bnb.reservas (
-            hospitable_id, codigo_plataforma, propiedad_id, canal, estado, huesped, email, telefono,
-            check_in, check_out, adultos, ninos, total, comision, moneda, datos_hospitable, sincronizado_en
-          ) values (
-            ${String(r.id)}, ${r.code ?? r.platform_id ?? null}, ${casa.id}, ${canalDe(r.platform)},
-            ${ESTADOS[categoria] ?? "nueva"},
-            ${[g.first_name, g.last_name].filter(Boolean).join(" ").trim() || null},
-            ${g.email ?? null}, ${telefono ? String(telefono) : null},
-            ${llegada}, ${salida},
-            ${r.guests?.adult_count ?? r.guests?.adults ?? null}, ${r.guests?.child_count ?? r.guests?.children ?? null},
-            ${total}, ${Math.min(comision, total)}, ${String(fin.currency ?? "COP").toUpperCase()},
-            ${sql.json(r)}, ${inicio}
-          )
-          on conflict (hospitable_id) do update set
-            codigo_plataforma = excluded.codigo_plataforma,
-            propiedad_id = excluded.propiedad_id,
-            canal = excluded.canal,
-            estado = excluded.estado,
-            huesped = excluded.huesped,
-            email = excluded.email,
-            telefono = excluded.telefono,
-            check_in = excluded.check_in,
-            check_out = excluded.check_out,
-            adultos = excluded.adultos,
-            ninos = excluded.ninos,
-            total = excluded.total,
-            comision = excluded.comision,
-            moneda = excluded.moneda,
-            datos_hospitable = excluded.datos_hospitable,
-            sincronizado_en = excluded.sincronizado_en`;
-        recibidas++;
-      }
-    });
+      const fin = r.financials ?? {};
+      const tarifas = Array.isArray(fin.host?.host_fees) ? fin.host.host_fees : fin.host?.host_fees ? [fin.host.host_fees] : [];
+      const comision = Math.abs(pesos(tarifas.reduce((s: number, t: any) => s + monto(t), 0)));
+      const neto = pesos(monto(fin.host?.revenue));
+      const total = Math.max(0, Math.round((neto + comision) * 100) / 100);
+      const g = r.guest ?? {};
+      const telefono = Array.isArray(g.phone_numbers) ? g.phone_numbers[0] : g.phone ?? null;
+
+      filas.push({
+        hospitable_id: String(r.id),
+        codigo_plataforma: r.code ?? r.platform_id ?? null,
+        propiedad_id: casa.id,
+        canal: canalDe(r.platform),
+        estado: estadoDe(r),
+        huesped: [g.first_name, g.last_name].filter(Boolean).join(" ").trim() || null,
+        email: g.email ?? null,
+        telefono: telefono ? String(telefono) : null,
+        check_in: llegada,
+        check_out: salida,
+        adultos: r.guests?.adult_count ?? r.guests?.adults ?? null,
+        ninos: r.guests?.child_count ?? r.guests?.children ?? null,
+        total,
+        comision: Math.min(comision, total),
+        moneda: String(fin.currency ?? "COP").toUpperCase(),
+        datos_hospitable: sql.json(r),
+        sincronizado_en: inicio,
+      });
+    }
   }
+
+  // Una reserva repetida entre páginas haría fallar el lote: se deja la última
+  const unicas = [...new Map(filas.map((f) => [f.hospitable_id, f])).values()];
+  await sql.begin(async (tx) => {
+    for (let i = 0; i < unicas.length; i += 100) {
+      await tx`
+        insert into bnb.reservas ${tx(unicas.slice(i, i + 100) as any)}
+        on conflict (hospitable_id) do update set
+          codigo_plataforma = excluded.codigo_plataforma,
+          propiedad_id = excluded.propiedad_id,
+          canal = excluded.canal,
+          estado = excluded.estado,
+          huesped = excluded.huesped,
+          email = excluded.email,
+          telefono = excluded.telefono,
+          check_in = excluded.check_in,
+          check_out = excluded.check_out,
+          adultos = excluded.adultos,
+          ninos = excluded.ninos,
+          total = excluded.total,
+          comision = excluded.comision,
+          moneda = excluded.moneda,
+          datos_hospitable = excluded.datos_hospitable,
+          sincronizado_en = excluded.sincronizado_en`;
+    }
+  });
+  const recibidas = unicas.length;
 
   await guardar(sql, "hospitable_ultima_sync", { fecha: inicio });
   const asignadas = new Set(casas.map((c: any) => c.hospitable_property_id));
