@@ -53,3 +53,11 @@ supabase/
 - Integración de facturación electrónica (proveedor autorizado por la DIAN) y módulo POS.
 - Gastos a crédito (cuentas por pagar) y liquidaciones a propietarios.
 - Moneda distinta a COP en reservas de Beds24: hoy se omiten al contabilizar.
+
+## Administración: agenda y comparación mensual
+
+- `Administración → Agenda de pagos`: programa gastos futuros por categoría, centro y tercero; permite abonos parciales y conserva cancelaciones.
+- Cada abono usa `registrar_movimiento` en una transacción y registra gasto y salida de caja. No genera transferencias bancarias. No uses la agenda para facturas ya causadas a crédito: se duplicaría el gasto.
+- Los reintentos con el mismo identificador de pago no duplican movimientos. Al anular un movimiento, se reabre el pendiente de la agenda.
+- `Comparativo mensual`: separa ingresos/gastos causados de entradas/salidas de efectivo. Las transferencias internas no inflan el flujo.
+- Pruebas: `node --test tests/administracion.test.ts` (Node 24). La validación SQL está en `tests/administracion.sql` y termina con ROLLBACK.
