@@ -23,8 +23,16 @@ export function mensajeError(e: unknown): string {
   return err.message ?? "Ocurrió un error";
 }
 
-export async function invocarBeds24<T = any>(cuerpo: Record<string, unknown>): Promise<T> {
-  const { data, error } = await supabase.functions.invoke("bnb-beds24-sync", { body: cuerpo });
+export function invocarBeds24<T = any>(cuerpo: Record<string, unknown>): Promise<T> {
+  return invocar<T>("bnb-beds24-sync", cuerpo);
+}
+
+export function invocarHospitable<T = any>(cuerpo: Record<string, unknown>): Promise<T> {
+  return invocar<T>("bnb-hospitable-sync", cuerpo);
+}
+
+export async function invocar<T = any>(funcion: string, cuerpo: Record<string, unknown>): Promise<T> {
+  const { data, error } = await supabase.functions.invoke(funcion, { body: cuerpo });
   if (error) {
     // El cuerpo de la respuesta trae el mensaje real
     const ctx = (error as any).context;

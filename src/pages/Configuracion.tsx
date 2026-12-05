@@ -1,14 +1,14 @@
 import { useState, type FormEvent } from "react";
 import { datosDe, useConsulta, useSesion } from "../lib/sesion";
-import { invocarBeds24, mensajeError, supabase } from "../lib/supabase";
+import { invocarBeds24, invocarHospitable, mensajeError, supabase } from "../lib/supabase";
 import { fechaHora, hoyISO, nombreMes, sumarMeses } from "../lib/formato";
 import type { Miembro } from "../lib/tipos";
 import { Aviso, Campo, Cargando, EncabezadoPagina, Pestanas, Seccion, Vacio, useAvisar } from "../components/ui";
 
-type Vista = "beds24" | "casas" | "cuentas" | "centros" | "cajas" | "terceros" | "periodos" | "usuarios";
+type Vista = "hospitable" | "beds24" | "casas" | "cuentas" | "centros" | "cajas" | "terceros" | "periodos" | "usuarios";
 
 export default function Configuracion() {
-  const [vista, setVista] = useState<Vista>("beds24");
+  const [vista, setVista] = useState<Vista>("hospitable");
   return (
     <div>
       <EncabezadoPagina titulo="Configuración" />
@@ -16,6 +16,7 @@ export default function Configuracion() {
         valor={vista}
         onCambio={setVista}
         opciones={[
+          { valor: "hospitable", etiqueta: "Hospitable" },
           { valor: "beds24", etiqueta: "Beds24" },
           { valor: "casas", etiqueta: "Casas" },
           { valor: "cuentas", etiqueta: "Plan de cuentas" },
@@ -26,6 +27,7 @@ export default function Configuracion() {
           { valor: "usuarios", etiqueta: "Usuarios" },
         ]}
       />
+      {vista === "hospitable" && <Hospitable />}
       {vista === "beds24" && <Beds24 />}
       {vista === "casas" && <Casas />}
       {vista === "cuentas" && <PlanCuentas />}
@@ -34,6 +36,154 @@ export default function Configuracion() {
       {vista === "terceros" && <Terceros />}
       {vista === "periodos" && <Periodos />}
       {vista === "usuarios" && <Usuarios />}
+    </div>
+  );
+}
+
+interface PropiedadHospitable {
+  id: string;
+  name: string;
+}
+
+function Hospitable() {
+  const { catalogos, recargarCatalogos, puede } = useSesion();
+  const avisar = useAvisar();
+  const [token, setToken] = useState("");
+  const [ocupado, setOcupado] = useState(false);
+  const estado = useConsulta(
+    () =>
+      invocarHospitable<{ conectado: boolean; conectado_en: string | null; ultima_sync: string | null; propiedades: PropiedadHospitable[] }>({
+        accion: "estado",
+      }),
+    []
+  );
+
+  async function conectar(e: FormEvent) {
+    e.preventDefault();
+    setOcupado(true);
+    try {
+      const r = await invocarHospitable<{ propiedades: number }>({ accion: "conectar", token });
+      setToken("");
+      await recargarCatalogos();
+      avisar(`Hospitable conectado: ${r.propiedades} propiedades encontradas`);
+      estado.recargar();
+    } catch (err) {
+      avisar(mensajeError(err), "error");
+    } finally {
+      setOcupado(false);
+    }
+  }
+
+  async function sincronizar() {
+    setOcupado(true);
+    try {
+      const r = await invocarHospitable<{ reservas_recibidas: number; casas_sincronizadas: number }>({ accion: "sincronizar" });
+      await recargarCatalogos();
+      avisar(`Sincronizado: ${r.reservas_recibidas} reservas de ${r.casas_sincronizadas} casas`);
+      estado.recargar();
+    } catch (err) {
+      avisar(mensajeError(err), "error");
+    } finally {
+      setOcupado(false);
+    }
+  }
+
+  async function asignar(h: PropiedadHospitable, propiedadId: string) {
+    try {
+      const anterior = catalogos.propiedades.find((p) => p.hospitable_property_id === h.id);
+      if (anterior && anterior.id !== propiedadId) {
+        const r = await supabase.from("propiedades").update({ hospitable_property_id: null }).eq("id", anterior.id);
+        if (r.error) throw r.error;
+      }
+      if (propiedadId) {
+        const r = await supabase.from("propiedades").update({ hospitable_property_id: h.id }).eq("id", propiedadId);
+        if (r.error) throw r.error;
+      }
+      await recargarCatalogos();
+      avisar("Casa asignada. Sincroniza para traer sus reservas.");
+    } catch (err) {
+      avisar(mensajeError(err), "error");
+    }
+  }
+
+  if (estado.cargando && !estado.datos) return <Cargando />;
+  const d = estado.datos;
+
+  return (
+    <div className="space-y-6">
+      {estado.error && <Aviso tipo="error">{estado.error}</Aviso>}
+      <Seccion titulo="Conexión con Hospitable">
+        <div className="space-y-4 px-4 py-4 text-sm">
+          <p className="max-w-2xl text-gris">
+            Mientras sigas en Hospitable, la app lee de ahí tus casas y reservas (un año atrás y un año adelante) para el calendario y la contabilidad. Cuando migres a Beds24, esta conexión se apaga.
+          </p>
+          {d?.conectado ? (
+            <Aviso tipo="ok">
+              Conectado desde el {fechaHora(d.conectado_en)}
+              <span className="block">
+                {d.ultima_sync ? `Última sincronización: ${fechaHora(d.ultima_sync)}` : "Todavía no se ha sincronizado"}
+              </span>
+            </Aviso>
+          ) : (
+            <p className="text-gris">Hospitable no está conectado.</p>
+          )}
+          {puede("admin") && (
+            <form onSubmit={conectar} className="max-w-xl space-y-3">
+              <ol className="list-decimal space-y-1 pl-5 text-gris">
+                <li>En Hospitable entra a Apps, API access, Access tokens.</li>
+                <li>Crea un token con permiso de lectura de propiedades y reservas.</li>
+                <li>Pégalo aquí. Queda guardado en la base de datos y solo lo usa el servidor.</li>
+              </ol>
+              <Campo etiqueta="Token de acceso de Hospitable">
+                <input className="campo" type="password" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} required />
+              </Campo>
+              <button className="btn btn-primario" disabled={ocupado}>
+                {d?.conectado ? "Cambiar token" : "Conectar Hospitable"}
+              </button>
+            </form>
+          )}
+          {d?.conectado && (
+            <button className="btn btn-secundario" disabled={ocupado} onClick={sincronizar}>
+              {ocupado ? "Sincronizando…" : "Sincronizar reservas"}
+            </button>
+          )}
+        </div>
+      </Seccion>
+
+      {d?.conectado && (
+        <Seccion titulo="Casas en Hospitable">
+          {d.propiedades.length === 0 ? (
+            <Vacio>No se encontraron propiedades en Hospitable.</Vacio>
+          ) : (
+            <table className="tabla">
+              <thead>
+                <tr>
+                  <th>Propiedad en Hospitable</th>
+                  <th>Casa en BNB Admin</th>
+                </tr>
+              </thead>
+              <tbody>
+                {d.propiedades.map((h) => {
+                  const actual = catalogos.propiedades.find((p) => p.hospitable_property_id === h.id);
+                  return (
+                    <tr key={h.id}>
+                      <td>{h.name}</td>
+                      <td>
+                        <select className="campo" value={actual?.id ?? ""} disabled={!puede("admin")} onChange={(e) => asignar(h, e.target.value)}>
+                          <option value="">No es de BNB / sin asignar</option>
+                          {catalogos.propiedades.map((p) => (
+                            <option key={p.id} value={p.id}>{p.nombre}</option>
+                          ))}
+                        </select>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+        </Seccion>
+      )}
     </div>
   );
 }

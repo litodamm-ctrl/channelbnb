@@ -1,0 +1,240 @@
+// BNB Admin · Sincronización con Hospitable (Public API v2), mientras llega Beds24.
+//
+// Acciones (POST JSON, con el JWT de un miembro de BNB):
+//   { "accion": "conectar", "token": "<token de acceso personal de Hospitable>" }  -> solo admin
+//   { "accion": "estado" }
+//   { "accion": "sincronizar" }  -> trae propiedades y reservas (un año atrás y un año adelante)
+//
+// Lee y escribe con conexión directa a Postgres (SUPABASE_DB_URL).
+
+import { createClient } from "npm:@supabase/supabase-js@2";
+import postgres from "npm:postgres@3";
+
+const API = "https://public.api.hospitable.com/v2";
+
+const cors = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+};
+
+function respuesta(cuerpo: unknown, status = 200) {
+  return new Response(JSON.stringify(cuerpo), { status, headers: { ...cors, "Content-Type": "application/json" } });
+}
+
+type Sql = ReturnType<typeof postgres>;
+
+async function leer(sql: Sql, clave: string) {
+  const [f] = await sql`select valor from bnb.integraciones where clave = ${clave}`;
+  return f?.valor ?? null;
+}
+
+async function guardar(sql: Sql, clave: string, valor: unknown) {
+  await sql`
+    insert into bnb.integraciones (clave, valor) values (${clave}, ${JSON.stringify(valor)}::jsonb)
+    on conflict (clave) do update set valor = excluded.valor, actualizado_en = now()`;
+}
+
+async function getH(token: string, ruta: string, params: [string, string][] = []) {
+  const url = new URL(API + ruta);
+  for (const [k, v] of params) url.searchParams.append(k, v);
+  const r = await fetch(url, { headers: { Authorization: `Bearer ${token}`, Accept: "application/json" } });
+  const cuerpo = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(`Hospitable ${ruta} respondió ${r.status}: ${JSON.stringify(cuerpo).slice(0, 300)}`);
+  return cuerpo;
+}
+
+async function todo(token: string, ruta: string, params: [string, string][] = []) {
+  const filas: any[] = [];
+  for (let pagina = 1; pagina <= 50; pagina++) {
+    const c = await getH(token, ruta, [...params, ["page", String(pagina)], ["per_page", "100"]]);
+    const datos = Array.isArray(c.data) ? c.data : [];
+    filas.push(...datos);
+    const ultima = Number(c.meta?.last_page ?? 0);
+    if (datos.length === 0) break;
+    if (ultima ? pagina >= ultima : !c.links?.next) break;
+  }
+  return filas;
+}
+
+const ESTADOS: Record<string, string> = {
+  accepted: "confirmada",
+  request: "solicitud",
+  checkpoint: "nueva",
+  not_accepted: "cancelada",
+  cancelled: "cancelada",
+  canceled: "cancelada",
+};
+
+function canalDe(plataforma: string): string {
+  const p = (plataforma ?? "").toLowerCase();
+  if (p.includes("airbnb")) return "airbnb";
+  if (p.includes("booking")) return "booking";
+  if (p.includes("vrbo") || p.includes("homeaway")) return "vrbo";
+  if (p === "direct") return "directo";
+  if (p === "manual" || p === "") return "manual";
+  return p.slice(0, 40);
+}
+
+const pesos = (centavos: number) => Math.round(centavos) / 100;
+const monto = (x: any) => Number(x?.amount ?? 0) || 0;
+
+function normalizar(s: string) {
+  return s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+}
+
+// Asigna automáticamente una casa de Hospitable a cada casa de la app cuando el nombre coincide sin ambigüedad
+async function asignarPorNombre(sql: Sql, hospitable: { id: string; name: string }[]) {
+  const casas = await sql`select id, nombre, hospitable_property_id from bnb.propiedades where activa`;
+  const usadas = new Set(casas.map((c: any) => c.hospitable_property_id).filter(Boolean));
+  for (const casa of casas) {
+    if (casa.hospitable_property_id) continue;
+    const palabras = normalizar(casa.nombre).split(/\s+/).filter(Boolean);
+    const numero = casa.nombre.match(/\d+/)?.[0];
+    const candidatas = hospitable.filter((h) => {
+      if (usadas.has(h.id)) return false;
+      const n = normalizar(h.name ?? "");
+      return palabras.every((p) => n.includes(p)) || (numero ? new RegExp(`\\b${numero}\\b`).test(n) : false);
+    });
+    if (candidatas.length === 1) {
+      await sql`update bnb.propiedades set hospitable_property_id = ${candidatas[0].id} where id = ${casa.id}`;
+      usadas.add(candidatas[0].id);
+    }
+  }
+}
+
+async function sincronizar(sql: Sql) {
+  const cred = await leer(sql, "hospitable_token");
+  if (!cred?.token) throw new Error("Hospitable no está conectado. Pega el token en Configuración > Hospitable.");
+  const token = cred.token as string;
+  const inicio = new Date().toISOString();
+
+  const props = await todo(token, "/properties");
+  const lista = props.map((p: any) => ({ id: String(p.id), name: p.name ?? p.public_name ?? String(p.id) }));
+  await guardar(sql, "hospitable_propiedades", lista);
+  await asignarPorNombre(sql, lista);
+
+  const casas = await sql`select id, hospitable_property_id from bnb.propiedades where hospitable_property_id is not null`;
+  const hoy = new Date();
+  const desde = new Date(hoy.getTime() - 365 * 86_400_000).toISOString().slice(0, 10);
+  const hasta = new Date(hoy.getTime() + 365 * 86_400_000).toISOString().slice(0, 10);
+
+  let recibidas = 0;
+  for (const casa of casas) {
+    const reservas = await todo(token, "/reservations", [
+      ["properties[]", casa.hospitable_property_id],
+      ["start_date", desde],
+      ["end_date", hasta],
+      ["include", "financials,guest"],
+    ]);
+    await sql.begin(async (tx) => {
+      for (const r of reservas) {
+        const llegada = String(r.arrival_date ?? r.check_in ?? "").slice(0, 10);
+        const salida = String(r.departure_date ?? r.check_out ?? "").slice(0, 10);
+        if (!r.id || !/^\d{4}-\d{2}-\d{2}$/.test(llegada) || !(salida > llegada)) continue;
+
+        const fin = r.financials ?? {};
+        const tarifas = Array.isArray(fin.host?.host_fees) ? fin.host.host_fees : fin.host?.host_fees ? [fin.host.host_fees] : [];
+        const comision = Math.abs(pesos(tarifas.reduce((s: number, t: any) => s + monto(t), 0)));
+        const neto = pesos(monto(fin.host?.revenue));
+        const total = Math.max(0, Math.round((neto + comision) * 100) / 100);
+        const categoria = String(r.reservation_status?.current?.category ?? r.status ?? "")
+          .toLowerCase()
+          .replace(/\s+/g, "_");
+        const g = r.guest ?? {};
+        const telefono = Array.isArray(g.phone_numbers) ? g.phone_numbers[0] : g.phone ?? null;
+
+        await tx`
+          insert into bnb.reservas (
+            hospitable_id, codigo_plataforma, propiedad_id, canal, estado, huesped, email, telefono,
+            check_in, check_out, adultos, ninos, total, comision, moneda, datos_hospitable, sincronizado_en
+          ) values (
+            ${String(r.id)}, ${r.code ?? r.platform_id ?? null}, ${casa.id}, ${canalDe(r.platform)},
+            ${ESTADOS[categoria] ?? "nueva"},
+            ${[g.first_name, g.last_name].filter(Boolean).join(" ").trim() || null},
+            ${g.email ?? null}, ${telefono ? String(telefono) : null},
+            ${llegada}, ${salida},
+            ${r.guests?.adult_count ?? r.guests?.adults ?? null}, ${r.guests?.child_count ?? r.guests?.children ?? null},
+            ${total}, ${Math.min(comision, total)}, ${String(fin.currency ?? "COP").toUpperCase()},
+            ${JSON.stringify(r)}::jsonb, ${inicio}
+          )
+          on conflict (hospitable_id) do update set
+            codigo_plataforma = excluded.codigo_plataforma,
+            propiedad_id = excluded.propiedad_id,
+            canal = excluded.canal,
+            estado = excluded.estado,
+            huesped = excluded.huesped,
+            email = excluded.email,
+            telefono = excluded.telefono,
+            check_in = excluded.check_in,
+            check_out = excluded.check_out,
+            adultos = excluded.adultos,
+            ninos = excluded.ninos,
+            total = excluded.total,
+            comision = excluded.comision,
+            moneda = excluded.moneda,
+            datos_hospitable = excluded.datos_hospitable,
+            sincronizado_en = excluded.sincronizado_en`;
+        recibidas++;
+      }
+    });
+  }
+
+  await guardar(sql, "hospitable_ultima_sync", { fecha: inicio });
+  const asignadas = new Set(casas.map((c: any) => c.hospitable_property_id));
+  return {
+    reservas_recibidas: recibidas,
+    casas_sincronizadas: casas.length,
+    propiedades_sin_asignar: lista.filter((p) => !asignadas.has(p.id)),
+    sincronizado_en: inicio,
+  };
+}
+
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
+  if (req.method !== "POST") return respuesta({ error: "Usa POST" }, 405);
+
+  const sql = postgres(Deno.env.get("SUPABASE_DB_URL")!, { prepare: false, max: 1 });
+  try {
+    const auth = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+    const jwt = (req.headers.get("Authorization") ?? "").replace(/^Bearer\s+/i, "");
+    const { data: quien, error } = await auth.auth.getUser(jwt);
+    if (error || !quien?.user) return respuesta({ error: "Sesión no válida" }, 401);
+    const [m] = await sql`select rol from bnb.miembros where user_id = ${quien.user.id} and activo`;
+    if (!m) return respuesta({ error: "No eres miembro de BNB Admin" }, 403);
+
+    const cuerpo = await req.json().catch(() => ({}));
+    if (cuerpo.accion === "conectar") {
+      if (m.rol !== "admin") return respuesta({ error: "Solo un admin puede conectar Hospitable" }, 403);
+      const token = String(cuerpo.token ?? "").trim();
+      if (!token) return respuesta({ error: "Pega el token de Hospitable" }, 400);
+      const props = await todo(token, "/properties");
+      await guardar(sql, "hospitable_token", { token, conectado_en: new Date().toISOString() });
+      const lista = props.map((p: any) => ({ id: String(p.id), name: p.name ?? p.public_name ?? String(p.id) }));
+      await guardar(sql, "hospitable_propiedades", lista);
+      await asignarPorNombre(sql, lista);
+      return respuesta({ conectado: true, propiedades: lista.length });
+    }
+    if (cuerpo.accion === "sincronizar") {
+      return respuesta(await sincronizar(sql));
+    }
+    if (cuerpo.accion === "estado") {
+      const cred = await leer(sql, "hospitable_token");
+      const ultima = await leer(sql, "hospitable_ultima_sync");
+      const propiedades = await leer(sql, "hospitable_propiedades");
+      return respuesta({
+        conectado: Boolean(cred?.token),
+        conectado_en: cred?.conectado_en ?? null,
+        ultima_sync: ultima?.fecha ?? null,
+        propiedades: propiedades ?? [],
+      });
+    }
+    return respuesta({ error: "Acción no válida" }, 400);
+  } catch (e) {
+    return respuesta({ error: e instanceof Error ? e.message : String(e) }, 500);
+  } finally {
+    await sql.end({ timeout: 2 });
+  }
+});

@@ -32,6 +32,7 @@ export interface Propiedad {
   capacidad: number | null;
   beds24_property_id: number | null;
   beds24_room_id: number | null;
+  hospitable_property_id: string | null;
   centro_costo_id: string | null;
   activa: boolean;
 }
@@ -61,6 +62,8 @@ export interface Reserva {
   id: string;
   propiedad_id: string | null;
   beds24_id: number | null;
+  hospitable_id: string | null;
+  codigo_plataforma: string | null;
   canal: string;
   estado: string;
   huesped: string | null;

@@ -148,6 +148,7 @@ async function sincronizar(db: Db, completa: boolean) {
       const comision = Math.min(numero(b.commission), total);
       return {
         beds24_id: Number(b.id),
+        codigo_plataforma: b.apiReference ? String(b.apiReference) : null,
         propiedad_id: porHabitacion.get(Number(b.roomId)) ?? null,
         canal: canalDe(b),
         estado: ESTADOS[String(b.status ?? "").toLowerCase()] ?? "nueva",
@@ -165,6 +166,23 @@ async function sincronizar(db: Db, completa: boolean) {
         sincronizado_en: inicio,
       };
     });
+
+  // Reservas que ya llegaron desde Hospitable: se les asigna el id de Beds24 para no duplicarlas
+  const codigos = [...new Set(filas.map((f: any) => f.codigo_plataforma).filter(Boolean))] as string[];
+  for (let i = 0; i < codigos.length; i += 100) {
+    const { data: previas, error } = await db
+      .from("reservas")
+      .select("id, codigo_plataforma")
+      .in("codigo_plataforma", codigos.slice(i, i + 100))
+      .is("beds24_id", null);
+    if (error) throw new Error(error.message);
+    for (const previa of previas ?? []) {
+      const fila = filas.find((f: any) => f.codigo_plataforma === previa.codigo_plataforma);
+      if (!fila) continue;
+      const r = await db.from("reservas").update({ beds24_id: fila.beds24_id }).eq("id", previa.id);
+      if (r.error) throw new Error(r.error.message);
+    }
+  }
 
   for (let i = 0; i < filas.length; i += 200) {
     const { error } = await db.from("reservas").upsert(filas.slice(i, i + 200), { onConflict: "beds24_id" });

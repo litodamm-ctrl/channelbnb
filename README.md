@@ -4,20 +4,18 @@ App web interna de BNB Rentals (Cartagena) para reservas, caja, ingresos y gasto
 
 - **Frontend:** React 19 + Vite + Tailwind 4 (`src/`)
 - **Base de datos:** Supabase, proyecto *Bahia Padel Project* (`tvdppgtvqzbahsmjuaej`), esquema propio `bnb` separado de las tablas de Bahía Pádel
-- **Sincronización de reservas:** Edge Function `bnb-beds24-sync` (API V2 de Beds24)
+- **Reservas:** Edge Functions `bnb-hospitable-sync` (Hospitable, mientras se usa) y `bnb-beds24-sync` (Beds24, cuando se migre)
+- **Usuarios:** Edge Function `bnb-usuarios`, que crea la cuenta y devuelve un enlace de activación de un solo uso
+- **Publicación:** Netlify (sitio `channelbnb`), despliegue automático desde `main`
 
 ## Puesta en marcha
 
 1. **Exponer el esquema `bnb`.** Supabase → Project Settings → Data API → Exposed schemas → agregar `bnb`. Sin esto la app responde "La base de datos todavía no expone el esquema bnb".
-2. **Crear el primer administrador.** Supabase → Authentication → Add user (correo y contraseña, con auto confirmación). Luego, en el SQL editor:
-   ```sql
-   insert into bnb.miembros (user_id, nombre, rol)
-   select id, 'David', 'admin' from auth.users where email = 'TU_CORREO';
-   ```
-   Los demás usuarios se autorizan desde Configuración → Usuarios.
+2. **Usuarios.** El primer administrador (casa915ctg@gmail.com) ya existe. Los demás se invitan desde Configuración → Usuarios: la app crea la cuenta y entrega un enlace `/activar?token=…` para compartir por WhatsApp. El enlace sirve una vez y vence; si vence, se invita de nuevo.
 3. **Correr la app local:** `npm install` y `npm run dev`. Las variables están en `.env` (URL y clave publicable de Supabase).
 4. **Publicar en Netlify:** conectar el repositorio; `netlify.toml` ya define el build y la redirección de rutas. Agregar en Netlify las mismas dos variables de `.env`.
-5. **Conectar Beds24 (cuando exista la cuenta):** en Beds24, Settings → Apps & Integrations → API → crear un código de invitación con lectura de reservas (incluidos datos personales y financieros) y propiedades. Pegarlo en Configuración → Beds24, sincronizar y asignar cada habitación a su casa.
+5. **Conectar Hospitable:** en Hospitable, Apps → API access → crear un token de acceso con lectura de propiedades y reservas. Pegarlo en Configuración → Hospitable y sincronizar. Las casas se asignan solas cuando el nombre coincide; las demás se asignan a mano. Los montos llegan en centavos y se convierten a pesos: compara las primeras reservas con Hospitable antes de contabilizarlas.
+6. **Conectar Beds24 (cuando exista la cuenta):** antes, volver a desplegar `bnb-beds24-sync` desde este repositorio (incluye la deduplicación con Hospitable por código de plataforma). en Beds24, Settings → Apps & Integrations → API → crear un código de invitación con lectura de reservas (incluidos datos personales y financieros) y propiedades. Pegarlo en Configuración → Beds24, sincronizar y asignar cada habitación a su casa.
 
 ## Cómo funciona la contabilidad
 

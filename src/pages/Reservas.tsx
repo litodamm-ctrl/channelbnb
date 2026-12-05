@@ -1,7 +1,7 @@
 import { useMemo, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { datosDe, useConsulta, useSesion } from "../lib/sesion";
-import { invocarBeds24, mensajeError, supabase } from "../lib/supabase";
+import { invocarBeds24, invocarHospitable, mensajeError, supabase } from "../lib/supabase";
 import {
   NOMBRE_ESTADO,
   colorFachada,
@@ -50,6 +50,13 @@ export default function Reservas() {
     () => invocarBeds24<EstadoBeds24>({ accion: "estado" }).catch(() => null),
     []
   );
+  const hospitable = useConsulta<EstadoBeds24 | null>(
+    () => invocarHospitable<EstadoBeds24>({ accion: "estado" }).catch(() => null),
+    []
+  );
+  const conectado = Boolean(beds24.datos?.conectado || hospitable.datos?.conectado);
+  const fuente = beds24.datos?.conectado ? "Beds24" : "Hospitable";
+  const ultimaSync = [beds24.datos?.ultima_sync, hospitable.datos?.ultima_sync].filter(Boolean).sort().pop() ?? null;
 
   const propiedades = catalogos.propiedades.filter((p) => p.activa);
   const indiceCasa = new Map(catalogos.propiedades.map((p, i) => [p.id, i]));
@@ -68,13 +75,19 @@ export default function Reservas() {
   async function sincronizar() {
     setOcupado("sync");
     try {
-      const r = await invocarBeds24<{ reservas_recibidas: number; habitaciones_sin_asignar: unknown[] }>({ accion: "sincronizar" });
-      avisar(
-        `Sincronizado: ${r.reservas_recibidas} reservas recibidas` +
-          (r.habitaciones_sin_asignar.length ? `, ${r.habitaciones_sin_asignar.length} habitaciones sin asignar` : "")
-      );
+      let recibidas = 0;
+      if (hospitable.datos?.conectado) {
+        const r = await invocarHospitable<{ reservas_recibidas: number }>({ accion: "sincronizar" });
+        recibidas += r.reservas_recibidas;
+      }
+      if (beds24.datos?.conectado) {
+        const r = await invocarBeds24<{ reservas_recibidas: number }>({ accion: "sincronizar" });
+        recibidas += r.reservas_recibidas;
+      }
+      avisar(`Sincronizado: ${recibidas} reservas recibidas`);
       recargar();
       beds24.recargar();
+      hospitable.recargar();
     } catch (e) {
       avisar(mensajeError(e), "error");
     } finally {
@@ -107,7 +120,7 @@ export default function Reservas() {
     <div>
       <EncabezadoPagina
         titulo="Reservas"
-        descripcion="Calendario de las casas. Las reservas llegan desde Beds24; el ingreso se contabiliza el día de llegada."
+        descripcion="Calendario de las casas. Las reservas llegan desde Hospitable o Beds24; el ingreso se contabiliza el día de llegada."
         acciones={
           <>
             {puede("admin") && (
@@ -118,17 +131,17 @@ export default function Reservas() {
             <button className="btn btn-secundario" onClick={contabilizar} disabled={ocupado !== null}>
               {ocupado === "contab" ? "Contabilizando…" : "Contabilizar reservas"}
             </button>
-            <button className="btn btn-primario" onClick={sincronizar} disabled={ocupado !== null || !beds24.datos?.conectado}>
-              {ocupado === "sync" ? "Sincronizando…" : "Sincronizar con Beds24"}
+            <button className="btn btn-primario" onClick={sincronizar} disabled={ocupado !== null || !conectado}>
+              {ocupado === "sync" ? "Sincronizando…" : `Sincronizar con ${fuente}`}
             </button>
           </>
         }
       />
 
-      {!beds24.cargando && !beds24.datos?.conectado && (
+      {!beds24.cargando && !hospitable.cargando && !conectado && (
         <div className="mb-4">
           <Aviso tipo="info">
-            Beds24 todavía no está conectado.{" "}
+            Todavía no hay una fuente de reservas conectada (Hospitable o Beds24).{" "}
             {puede("admin") ? (
               <Link to="/configuracion" className="font-semibold underline">Conéctalo en Configuración</Link>
             ) : (
@@ -137,8 +150,8 @@ export default function Reservas() {
           </Aviso>
         </div>
       )}
-      {beds24.datos?.ultima_sync && (
-        <p className="mb-3 text-sm text-gris">Última sincronización: {fechaHora(beds24.datos.ultima_sync)}</p>
+      {ultimaSync && (
+        <p className="mb-3 text-sm text-gris">Última sincronización con {fuente}: {fechaHora(ultimaSync)}</p>
       )}
       {error && <Aviso tipo="error">{error}</Aviso>}
 
@@ -319,7 +332,8 @@ function DetalleReserva({ r, casa }: { r: Reserva; casa: string }) {
     ["Correo", r.email ?? ""],
     ["Teléfono", r.telefono ?? ""],
     ["Contabilidad", estadoContable(r) || "No aplica"],
-    ["Origen", r.beds24_id ? `Beds24 #${r.beds24_id}` : "Registrada a mano"],
+    ["Código de la plataforma", r.codigo_plataforma ?? ""],
+    ["Origen", r.beds24_id ? `Beds24 #${r.beds24_id}` : r.hospitable_id ? "Hospitable" : "Registrada a mano"],
   ];
   return (
     <div>

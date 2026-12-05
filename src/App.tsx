@@ -30,7 +30,7 @@ function NuevaClave({ onListo }: { onListo: () => void }) {
       <form onSubmit={guardar} className="w-full max-w-sm space-y-4">
         <h1 className="font-display text-2xl font-bold">Crea tu contraseña nueva</h1>
         {error && <Aviso tipo="error">{error}</Aviso>}
-        <Campo etiqueta="Contraseña nueva">
+        <Campo etiqueta="Contraseña nueva" ayuda="Mínimo 8 caracteres.">
           <input className="campo" type="password" autoComplete="new-password" value={clave} onChange={(e) => setClave(e.target.value)} />
         </Campo>
         <button className="btn btn-primario w-full justify-center">Guardar contraseña</button>
