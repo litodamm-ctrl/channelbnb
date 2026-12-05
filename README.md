@@ -1,0 +1,57 @@
+# BNB Admin
+
+App web interna de BNB Rentals (Cartagena) para reservas, caja, ingresos y gastos, y estados financieros.
+
+- **Frontend:** React 19 + Vite + Tailwind 4 (`src/`)
+- **Base de datos:** Supabase, proyecto *Bahia Padel Project* (`tvdppgtvqzbahsmjuaej`), esquema propio `bnb` separado de las tablas de Bahía Pádel
+- **Sincronización de reservas:** Edge Function `bnb-beds24-sync` (API V2 de Beds24)
+
+## Puesta en marcha
+
+1. **Exponer el esquema `bnb`.** Supabase → Project Settings → Data API → Exposed schemas → agregar `bnb`. Sin esto la app responde "La base de datos todavía no expone el esquema bnb".
+2. **Crear el primer administrador.** Supabase → Authentication → Add user (correo y contraseña, con auto confirmación). Luego, en el SQL editor:
+   ```sql
+   insert into bnb.miembros (user_id, nombre, rol)
+   select id, 'David', 'admin' from auth.users where email = 'TU_CORREO';
+   ```
+   Los demás usuarios se autorizan desde Configuración → Usuarios.
+3. **Correr la app local:** `npm install` y `npm run dev`. Las variables están en `.env` (URL y clave publicable de Supabase).
+4. **Publicar en Netlify:** conectar el repositorio; `netlify.toml` ya define el build y la redirección de rutas. Agregar en Netlify las mismas dos variables de `.env`.
+5. **Conectar Beds24 (cuando exista la cuenta):** en Beds24, Settings → Apps & Integrations → API → crear un código de invitación con lectura de reservas (incluidos datos personales y financieros) y propiedades. Pegarlo en Configuración → Beds24, sincronizar y asignar cada habitación a su casa.
+
+## Cómo funciona la contabilidad
+
+- Partida doble: cada ingreso, gasto, transferencia, cobro, reserva o cierre de caja crea un asiento que debe cuadrar.
+- Los asientos no se editan ni se borran; se corrigen con una reversa (botón Anular).
+- Solo las cuentas de 6 dígitos reciben movimientos. El plan de cuentas inicial sigue la estructura del PUC y se debe revisar con el contador.
+- Reservas: el ingreso se causa en la fecha de llegada (débito cuenta por cobrar 130505 y comisión 529505, crédito alojamiento 415505). El pago de Airbnb o Booking se registra como **Cobro de plataforma** y cancela la cuenta por cobrar. Si una reserva contabilizada se cancela, se reversa sola al contabilizar.
+- Los meses se cierran en Configuración → Cierre de meses; un mes cerrado no acepta asientos.
+- Las cuentas que usan los asientos automáticos están en `bnb.config_cuentas` y se pueden cambiar.
+
+## Roles
+
+| Rol | Puede |
+| --- | --- |
+| Operador | Registrar ingresos, gastos, cobros, transferencias y cierres de caja; contabilizar reservas |
+| Contador | Lo anterior, más anular, asientos manuales, plan de cuentas y cierre de meses |
+| Administrador | Todo, incluida la configuración, Beds24 y usuarios |
+
+La seguridad vive en la base de datos: RLS en todas las tablas y escritura contable solo a través de funciones que revisan el rol.
+
+## Estructura
+
+```
+src/
+  pages/        Tablero, Reservas, Movimientos, Caja, Reportes, Configuracion, Login
+  components/   Layout y componentes de interfaz
+  lib/          Cliente de Supabase, sesión, formatos y tipos
+supabase/
+  migrations/   Esquema, funciones contables, reportes, datos iniciales y usuarios
+  functions/bnb-beds24-sync/   Sincronización con Beds24
+```
+
+## Pendiente
+
+- Integración de facturación electrónica (proveedor autorizado por la DIAN) y módulo POS.
+- Gastos a crédito (cuentas por pagar) y liquidaciones a propietarios.
+- Moneda distinta a COP en reservas de Beds24: hoy se omiten al contabilizar.

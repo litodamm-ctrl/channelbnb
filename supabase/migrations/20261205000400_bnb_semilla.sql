@@ -1,0 +1,165 @@
+-- BNB Admin: datos iniciales.
+-- Plan de cuentas con estructura tipo PUC, para revisar y ajustar con el contador.
+-- Solo las cuentas de 6 dígitos aceptan movimientos; las de 1, 2 y 4 dígitos son grupos.
+
+insert into bnb.cuentas (codigo, nombre, acepta_movimientos)
+select codigo, nombre, length(codigo) = 6
+from (values
+  ('1', 'Activo'),
+  ('11', 'Disponible'),
+  ('1105', 'Caja'),
+  ('110505', 'Caja general'),
+  ('110510', 'Caja menor'),
+  ('1110', 'Bancos'),
+  ('111005', 'Bancos nacionales'),
+  ('1120', 'Cuentas de ahorro'),
+  ('112005', 'Cuentas de ahorro'),
+  ('13', 'Deudores'),
+  ('1305', 'Clientes'),
+  ('130505', 'Plataformas y clientes por cobrar'),
+  ('1330', 'Anticipos y avances'),
+  ('133005', 'Anticipos a proveedores'),
+  ('1355', 'Anticipo de impuestos y contribuciones'),
+  ('135515', 'Retención en la fuente'),
+  ('1380', 'Deudores varios'),
+  ('138095', 'Otros deudores'),
+  ('15', 'Propiedades, planta y equipo'),
+  ('1524', 'Equipo de oficina'),
+  ('152405', 'Muebles y enseres'),
+  ('1528', 'Equipo de computación y comunicación'),
+  ('152805', 'Equipos de cómputo'),
+  ('2', 'Pasivo'),
+  ('22', 'Proveedores'),
+  ('2205', 'Nacionales'),
+  ('220505', 'Proveedores nacionales'),
+  ('23', 'Cuentas por pagar'),
+  ('2335', 'Costos y gastos por pagar'),
+  ('233595', 'Otros costos y gastos por pagar'),
+  ('2365', 'Retención en la fuente'),
+  ('236525', 'Retención por servicios'),
+  ('236540', 'Retención por compras'),
+  ('24', 'Impuestos, gravámenes y tasas'),
+  ('2408', 'Impuesto sobre las ventas por pagar'),
+  ('240805', 'IVA por pagar'),
+  ('25', 'Obligaciones laborales'),
+  ('2505', 'Salarios por pagar'),
+  ('250505', 'Salarios por pagar'),
+  ('28', 'Otros pasivos'),
+  ('2805', 'Anticipos y avances recibidos'),
+  ('280505', 'Anticipos de huéspedes'),
+  ('2815', 'Ingresos recibidos para terceros'),
+  ('281505', 'Valores recibidos para propietarios'),
+  ('3', 'Patrimonio'),
+  ('31', 'Capital social'),
+  ('3105', 'Capital suscrito y pagado'),
+  ('310505', 'Capital'),
+  ('36', 'Resultados del ejercicio'),
+  ('3605', 'Utilidad del ejercicio'),
+  ('360505', 'Utilidad del ejercicio'),
+  ('3610', 'Pérdida del ejercicio'),
+  ('361005', 'Pérdida del ejercicio'),
+  ('37', 'Resultados de ejercicios anteriores'),
+  ('3705', 'Utilidades acumuladas'),
+  ('370505', 'Utilidades acumuladas'),
+  ('4', 'Ingresos'),
+  ('41', 'Operacionales'),
+  ('4155', 'Alojamiento y turismo'),
+  ('415505', 'Alojamiento'),
+  ('415510', 'Tours y experiencias'),
+  ('415515', 'Servicios adicionales a huéspedes'),
+  ('415520', 'Comisiones por administración de inmuebles'),
+  ('42', 'No operacionales'),
+  ('4210', 'Financieros'),
+  ('421005', 'Intereses'),
+  ('4295', 'Diversos'),
+  ('429595', 'Sobrantes de caja y otros ingresos'),
+  ('5', 'Gastos'),
+  ('51', 'Operacionales de administración'),
+  ('5105', 'Gastos de personal'),
+  ('510506', 'Sueldos'),
+  ('510595', 'Otros gastos de personal'),
+  ('5110', 'Honorarios'),
+  ('511025', 'Asesoría contable'),
+  ('511095', 'Otros honorarios'),
+  ('5115', 'Impuestos'),
+  ('511505', 'Industria y comercio'),
+  ('511515', 'Predial'),
+  ('5120', 'Arrendamientos'),
+  ('512010', 'Arrendamiento de inmuebles'),
+  ('5130', 'Seguros'),
+  ('513095', 'Seguros'),
+  ('5135', 'Servicios'),
+  ('513505', 'Aseo y limpieza'),
+  ('513525', 'Acueducto y alcantarillado'),
+  ('513530', 'Energía eléctrica'),
+  ('513535', 'Internet y telefonía'),
+  ('513545', 'Gas'),
+  ('513595', 'Otros servicios'),
+  ('5140', 'Gastos legales'),
+  ('514095', 'Gastos legales'),
+  ('5145', 'Mantenimiento y reparaciones'),
+  ('514505', 'Mantenimiento de inmuebles'),
+  ('514510', 'Reparaciones y dotación'),
+  ('5195', 'Diversos'),
+  ('519525', 'Elementos de aseo y cafetería'),
+  ('519530', 'Útiles y papelería'),
+  ('519535', 'Lavandería'),
+  ('519595', 'Otros gastos diversos'),
+  ('52', 'Operacionales de ventas'),
+  ('5235', 'Servicios'),
+  ('523560', 'Publicidad y promoción'),
+  ('5295', 'Diversos'),
+  ('529505', 'Comisiones de plataformas'),
+  ('53', 'No operacionales'),
+  ('5305', 'Financieros'),
+  ('530505', 'Gastos bancarios'),
+  ('530515', 'Comisiones bancarias'),
+  ('530520', 'Intereses'),
+  ('5315', 'Gastos extraordinarios'),
+  ('531595', 'Faltantes de caja y otros'),
+  ('6', 'Costos de ventas'),
+  ('61', 'Costo de ventas y prestación de servicios'),
+  ('6155', 'Alojamiento y turismo'),
+  ('615510', 'Costo de tours y experiencias')
+) as v(codigo, nombre);
+
+insert into bnb.config_cuentas (clave, cuenta_id, descripcion)
+select v.clave, c.id, v.descripcion
+from (values
+  ('cxc_plataformas', '130505', 'Cuenta por cobrar de reservas (Airbnb, Booking, directas)'),
+  ('ingreso_alojamiento', '415505', 'Ingreso por alojamiento de las reservas'),
+  ('comision_plataformas', '529505', 'Comisión que cobran las plataformas'),
+  ('faltante_caja', '531595', 'Faltantes en cierres de caja'),
+  ('sobrante_caja', '429595', 'Sobrantes en cierres de caja')
+) as v(clave, codigo, descripcion)
+join bnb.cuentas c on c.codigo = v.codigo;
+
+insert into bnb.centros_costo (nombre, tipo) values
+  ('Badillo 2', 'propiedad'),
+  ('Badillo 3', 'propiedad'),
+  ('Badillo 4', 'propiedad'),
+  ('Casa 914', 'propiedad'),
+  ('Casa 915', 'propiedad'),
+  ('Casa 954', 'propiedad'),
+  ('Moneda 1', 'propiedad'),
+  ('Moneda 2', 'propiedad'),
+  ('Moneda 3', 'propiedad'),
+  ('Moneda 4', 'propiedad'),
+  ('Tours y experiencias', 'tours'),
+  ('Administración', 'administracion');
+
+insert into bnb.propiedades (nombre, centro_costo_id)
+select cc.nombre, cc.id from bnb.centros_costo cc where cc.tipo = 'propiedad';
+
+insert into bnb.cuentas_dinero (nombre, tipo, cuenta_id)
+select v.nombre, v.tipo, c.id
+from (values
+  ('Caja general', 'caja', '110505'),
+  ('Caja menor', 'caja', '110510'),
+  ('Banco principal', 'banco', '111005')
+) as v(nombre, tipo, codigo)
+join bnb.cuentas c on c.codigo = v.codigo;
+
+insert into bnb.terceros (nombre, tipo, canal) values
+  ('Airbnb', 'plataforma', 'airbnb'),
+  ('Booking.com', 'plataforma', 'booking');
