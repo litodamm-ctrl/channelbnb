@@ -1,8 +1,10 @@
 import { useState, type FormEvent, type ReactNode } from "react";
+import { Link } from "react-router-dom";
 import { datosDe, useConsulta, useSesion } from "../lib/sesion";
 import { mensajeError, supabase } from "../lib/supabase";
 import { descargarCSV, fecha, finMes, hoyISO, inicioMes, nombreCanal, nombreMes, pesos, sumarMeses } from "../lib/formato";
 import type { SaldoCuenta } from "../lib/tipos";
+import type { Compromiso } from "../lib/administracion";
 import { Aviso, Campo, Cargando, EncabezadoPagina, Modal, Monto, Pestanas, Seccion, Vacio, opcionesCuenta, useAvisar } from "../components/ui";
 
 type Vista = "resultados" | "casas" | "balance" | "flujo" | "diario";
@@ -311,18 +313,32 @@ interface FilaProyeccion {
 
 function Flujo({ desde, hasta }: { desde: string; hasta: string }) {
   const { datos, cargando, error } = useConsulta(async () => {
-    const [inicial, final, flujo, proyeccion] = await Promise.all([
+    const [inicial, final, flujo, proyeccion, agenda] = await Promise.all([
       supabase.rpc("saldos_dinero", { p_hasta: addDias(desde, -1) }),
       supabase.rpc("saldos_dinero", { p_hasta: hasta }),
       supabase.rpc("flujo_caja", { p_desde: desde, p_hasta: hasta }),
       supabase.rpc("flujo_proyectado", { p_desde: hoyISO(), p_hasta: sumarMeses(hoyISO(), 3) }),
+      supabase.rpc("agenda_pagos"),
     ]);
+    // Pagos programados pendientes: los vencidos van juntos, el resto por mes
+    const limite = finMes(sumarMeses(hoyISO(), 2));
+    const porMes = new Map<string, { clave: string; etiqueta: string; pagos: number; monto: number }>();
+    for (const c of datosDe(agenda) as Compromiso[]) {
+      if (c.cancelado || Number(c.pendiente) <= 0 || c.vencimiento > limite) continue;
+      const vencido = c.vencimiento < hoyISO();
+      const clave = vencido ? "0" : inicioMes(c.vencimiento);
+      const fila = porMes.get(clave) ?? { clave, etiqueta: vencido ? "Vencidos" : nombreMes(c.vencimiento), pagos: 0, monto: 0 };
+      fila.pagos += 1;
+      fila.monto += Number(c.pendiente);
+      porMes.set(clave, fila);
+    }
     const s = (r: { data: unknown; error: unknown }) => (datosDe(r) as { saldo: number }[]).reduce((t, x) => t + Number(x.saldo), 0);
     return {
       inicial: s(inicial),
       final: s(final),
       flujo: (datosDe(flujo) as FilaFlujo[]).filter((f) => Number(f.monto) !== 0),
       proyeccion: datosDe(proyeccion) as FilaProyeccion[],
+      pagos: [...porMes.values()].sort((a, b) => a.clave.localeCompare(b.clave)),
     };
   }, [desde, hasta]);
 
@@ -377,8 +393,9 @@ function Flujo({ desde, hasta }: { desde: string; hasta: string }) {
         )}
       </Seccion>
 
-      <Seccion titulo="Entradas esperadas por reservas">
-        <p className="px-4 pt-3 text-sm text-gris">
+      <Seccion titulo="Lo que viene">
+        <h3 className="px-4 pt-4 font-display text-base font-semibold">Entradas esperadas por reservas</h3>
+        <p className="px-4 pt-1 text-sm text-gris">
           Reservas confirmadas de los próximos 3 meses que todavía no llegan, netas de comisión.
         </p>
         {datos && datos.proyeccion.length === 0 ? (
@@ -399,6 +416,33 @@ function Flujo({ desde, hasta }: { desde: string; hasta: string }) {
                   <td>{nombreMes(p.mes)}</td>
                   <td>{nombreCanal(p.canal)}</td>
                   <td className="num">{p.reservas}</td>
+                  <td className="num">{pesos(p.monto)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+
+        <h3 className="mt-2 border-t border-linea px-4 pt-4 font-display text-base font-semibold">Salidas por pagos programados</h3>
+        <p className="px-4 pt-1 text-sm text-gris">
+          Lo pendiente en la <Link to="/administracion" className="font-medium text-puerta hover:underline">agenda de pagos</Link> hasta {nombreMes(sumarMeses(hoyISO(), 2)).toLowerCase()}.
+        </p>
+        {datos && datos.pagos.length === 0 ? (
+          <Vacio>No hay pagos programados pendientes.</Vacio>
+        ) : (
+          <table className="tabla mt-2">
+            <thead>
+              <tr>
+                <th>Mes</th>
+                <th className="num">Pagos</th>
+                <th className="num">Pendiente</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(datos?.pagos ?? []).map((p) => (
+                <tr key={p.clave}>
+                  <td className={p.clave === "0" ? "font-semibold text-salida" : ""}>{p.etiqueta}</td>
+                  <td className="num">{p.pagos}</td>
                   <td className="num">{pesos(p.monto)}</td>
                 </tr>
               ))}

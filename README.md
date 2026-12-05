@@ -61,3 +61,9 @@ supabase/
 - Los reintentos con el mismo identificador de pago no duplican movimientos. Al anular un movimiento, se reabre el pendiente de la agenda.
 - `Comparativo mensual`: separa ingresos/gastos causados de entradas/salidas de efectivo. Las transferencias internas no inflan el flujo.
 - Pruebas: `node --test tests/administracion.test.ts` (Node 24). La validación SQL está en `tests/administracion.sql` y termina con ROLLBACK.
+- Al programar, `Repetir` crea un compromiso por mes (mismo día; si el mes es más corto, el último día).
+- El Tablero avisa los pagos vencidos y muestra los de los próximos 15 días; `Estados financieros → Flujo de caja` suma lo pendiente por mes.
+
+## Reservas ya contabilizadas
+
+Una vez contabilizada, una reserva conserva monto, comisión, moneda, fecha de llegada y casa aunque Hospitable o Beds24 los cambien después (trigger `bnb.tg_reserva_contabilizada`). El estado sí se actualiza, así que una cancelación genera su reversa. El dato nuevo de la plataforma queda en `datos_hospitable` o `datos_beds24` para que el contador lo ajuste si hace falta.

@@ -2,7 +2,7 @@ import { useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { datosDe, useConsulta, useSesion } from "../lib/sesion";
 import { supabase, mensajeError } from "../lib/supabase";
-import { descargarCSV, fecha, finMes, hoyISO, inicioMes, nombreMes, pesos, sumarDias, sumarMeses } from "../lib/formato";
+import { descargarCSV, fecha, finMes, hoyISO, inicioMes, mismoDiaMeses, nombreMes, pesos, sumarDias, sumarMeses } from "../lib/formato";
 import { estadoCompromiso, resumenAgenda, type Compromiso } from "../lib/administracion";
 import { Aviso, Campo, Cargando, EncabezadoPagina, Modal, Monto, Pestanas, Seccion, Vacio, useAvisar } from "../components/ui";
 
@@ -84,7 +84,8 @@ function Agenda() {
 function FormCompromiso({onListo}:{onListo:()=>void}) {
   const {catalogos}=useSesion();
   const avisar=useAvisar();
-  const [f,setF]=useState({descripcion:"",vencimiento:hoyISO(),monto:"",cuenta:"",centro:"",tercero:"",documento:""});
+  const [f,setF]=useState({descripcion:"",vencimiento:hoyISO(),monto:"",cuenta:"",centro:"",tercero:"",documento:"",repetir:"1"});
+  const veces=Number(f.repetir);
   const [error,setError]=useState<string|null>(null);
   const [ocupado,setOcupado]=useState(false);
   const cambiar=(k:keyof typeof f)=>(e:{target:{value:string}})=>setF({...f,[k]:e.target.value});
@@ -93,8 +94,18 @@ function FormCompromiso({onListo}:{onListo:()=>void}) {
     try{
       const monto=Number(f.monto);
       if(!Number.isFinite(monto)||monto<=0)throw new Error("Escribe un monto mayor que cero.");
-      datosDe(await supabase.rpc("programar_gasto",{p_descripcion:f.descripcion,p_vencimiento:f.vencimiento,p_monto:monto,p_cuenta_id:f.cuenta,p_centro_costo_id:f.centro||null,p_tercero_id:f.tercero||null,p_numero_documento:f.documento||null}));
-      avisar("Gasto programado. Aún no afecta caja ni resultados.");onListo();
+      // Repetición mensual: un compromiso por mes, mismo día (o último día si el mes es más corto)
+      let creados=0;
+      try{
+        for(let i=0;i<veces;i++){
+          datosDe(await supabase.rpc("programar_gasto",{p_descripcion:f.descripcion,p_vencimiento:mismoDiaMeses(f.vencimiento,i),p_monto:monto,p_cuenta_id:f.cuenta,p_centro_costo_id:f.centro||null,p_tercero_id:f.tercero||null,p_numero_documento:f.documento||null}));
+          creados++;
+        }
+      }catch(e){
+        if(creados>0){avisar(`Se programaron ${creados} de ${veces}.`,"error");onListo();return;}
+        throw e;
+      }
+      avisar(veces>1?`${veces} gastos programados. Aún no afectan caja ni resultados.`:"Gasto programado. Aún no afecta caja ni resultados.");onListo();
     }catch(e){setError(mensajeError(e));}finally{setOcupado(false);}
   }
   return <form onSubmit={guardar} className="space-y-3">
@@ -104,11 +115,19 @@ function FormCompromiso({onListo}:{onListo:()=>void}) {
       <Campo etiqueta="Vencimiento"><input className="campo" required type="date" value={f.vencimiento} onChange={cambiar("vencimiento")} /></Campo>
       <Campo etiqueta="Monto (COP)"><input className="campo" required type="number" min="0.01" step="0.01" value={f.monto} onChange={cambiar("monto")} /></Campo>
     </div>
+    <Campo etiqueta="Repetir" ayuda={veces>1&&f.vencimiento?`Del ${fecha(f.vencimiento,true)} al ${fecha(mismoDiaMeses(f.vencimiento,veces-1),true)}, un pago por mes.`:undefined}>
+      <select className="campo" value={f.repetir} onChange={cambiar("repetir")}>
+        <option value="1">Solo esta vez</option>
+        <option value="3">Cada mes, por 3 meses</option>
+        <option value="6">Cada mes, por 6 meses</option>
+        <option value="12">Cada mes, por 12 meses</option>
+      </select>
+    </Campo>
     <Campo etiqueta="Categoría"><select required className="campo" value={f.cuenta} onChange={cambiar("cuenta")}><option value="">Elige una categoría</option>{catalogos.cuentas.filter(c=>c.activa&&c.acepta_movimientos&&[5,6,7].includes(c.clase)).map(c=><option key={c.id} value={c.id}>{c.codigo} · {c.nombre}</option>)}</select></Campo>
     <Campo etiqueta="Centro de costo"><select className="campo" value={f.centro} onChange={cambiar("centro")}><option value="">Sin asignar</option>{catalogos.centros.filter(c=>c.activo).map(c=><option key={c.id} value={c.id}>{c.nombre}</option>)}</select></Campo>
     <Campo etiqueta="Proveedor o empleado"><select className="campo" value={f.tercero} onChange={cambiar("tercero")}><option value="">Sin asignar</option>{catalogos.terceros.filter(t=>t.activo).map(t=><option key={t.id} value={t.id}>{t.nombre}</option>)}</select></Campo>
     <Campo etiqueta="Número de factura o documento"><input className="campo" value={f.documento} onChange={cambiar("documento")} /></Campo>
-    <button className="btn btn-primario" disabled={ocupado}>{ocupado?"Guardando…":"Programar gasto"}</button>
+    <button className="btn btn-primario" disabled={ocupado}>{ocupado?"Guardando…":veces>1?`Programar ${veces} gastos`:"Programar gasto"}</button>
   </form>;
 }
 

@@ -50,6 +50,13 @@ export function sumarMeses(iso: string, meses: number): string {
   return isoLocal(d);
 }
 
+// Mismo día del mes, n meses después; si el mes es más corto, el último día
+export function mismoDiaMeses(iso: string, n: number): string {
+  const [y, m, d] = iso.slice(0, 10).split("-").map(Number);
+  const ultimo = new Date(y, m - 1 + n + 1, 0).getDate();
+  return isoLocal(new Date(y, m - 1 + n, Math.min(d, ultimo)));
+}
+
 const fechaCorta = new Intl.DateTimeFormat("es-CO", { day: "numeric", month: "short" });
 const fechaLarga = new Intl.DateTimeFormat("es-CO", { day: "numeric", month: "short", year: "numeric" });
 const mesAnio = new Intl.DateTimeFormat("es-CO", { month: "long", year: "numeric" });
