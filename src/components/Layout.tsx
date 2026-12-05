@@ -49,7 +49,8 @@ export default function Layout() {
   const pie = (
     <div className="border-t border-white/15 pt-4 text-sm text-white/80">
       <p className="font-medium text-white">{miembro?.nombre}</p>
-      <p className="text-white/60">{ROL[miembro?.rol ?? ""] ?? ""} · {sesion?.user.email}</p>
+      <p className="text-white/60">{ROL[miembro?.rol ?? ""] ?? ""}</p>
+      <p className="truncate text-white/60" title={sesion?.user.email ?? ""}>{sesion?.user.email}</p>
       <button onClick={salir} className="mt-3 text-white/80 underline-offset-2 hover:text-white hover:underline">
         Cerrar sesión
       </button>
