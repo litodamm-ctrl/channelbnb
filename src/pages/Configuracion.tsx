@@ -159,7 +159,7 @@ function Hospitable() {
               <thead>
                 <tr>
                   <th>Propiedad en Hospitable</th>
-                  <th>Casa en BNB Admin</th>
+                  <th>Casa en Propertia</th>
                 </tr>
               </thead>
               <tbody>
@@ -170,7 +170,7 @@ function Hospitable() {
                       <td>{h.name}</td>
                       <td>
                         <select className="campo" value={actual?.id ?? ""} disabled={!puede("admin")} onChange={(e) => asignar(h, e.target.value)}>
-                          <option value="">No es de BNB / sin asignar</option>
+                          <option value="">Fuera de la operación / sin asignar</option>
                           {catalogos.propiedades.map((p) => (
                             <option key={p.id} value={p.id}>{p.nombre}</option>
                           ))}
@@ -311,7 +311,7 @@ function Beds24() {
                 <tr>
                   <th>Propiedad en Beds24</th>
                   <th>Habitación</th>
-                  <th>Casa en BNB Admin</th>
+                  <th>Casa en Propertia</th>
                 </tr>
               </thead>
               <tbody>
@@ -838,7 +838,7 @@ function Usuarios() {
               className="btn btn-secundario"
               target="_blank"
               rel="noreferrer"
-              href={`https://wa.me/?text=${encodeURIComponent(`Hola ${enlace.nombre}, este es tu acceso a BNB Admin. Ábrelo y crea tu contraseña: ${enlace.url}`)}`}
+              href={`https://wa.me/?text=${encodeURIComponent(`Hola ${enlace.nombre}, este es tu acceso a Propertia. Ábrelo y crea tu contraseña: ${enlace.url}`)}`}
             >
               Enviar por WhatsApp
             </a>

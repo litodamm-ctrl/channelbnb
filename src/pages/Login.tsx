@@ -53,7 +53,7 @@ export default function Login() {
             una sola caja.
           </p>
           <p className="mt-4 max-w-sm text-white/75">
-            Reservas, ingresos, gastos y estados financieros de BNB Rentals en un solo lugar.
+            Reservas, ingresos, gastos y estados financieros de tus propiedades en un solo lugar.
           </p>
         </div>
       </div>
@@ -61,7 +61,7 @@ export default function Login() {
       <div className="flex items-center justify-center px-6 py-12">
         <form onSubmit={entrar} className="w-full max-w-sm space-y-4">
           <div className="mb-8">
-            <h1 className="font-display text-3xl font-bold">Entrar a BNB Admin</h1>
+            <h1 className="font-display text-3xl font-bold">Entrar a Propertia</h1>
             <p className="mt-1 text-sm text-gris">Usa el correo y la contraseña de tu usuario.</p>
           </div>
           {error && <Aviso tipo="error">{error}</Aviso>}

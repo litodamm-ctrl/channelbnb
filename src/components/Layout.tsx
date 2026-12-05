@@ -66,7 +66,7 @@ export default function Layout() {
         <path d="M16 25v-8" stroke="#E3A72F" strokeWidth="1.8" />
       </svg>
       <div className="leading-tight">
-        <p className="font-display text-lg font-bold text-white">BNB Admin</p>
+        <p className="font-display text-lg font-bold text-white">Propertia</p>
         <p className="text-xs text-white/60">Cartagena de Indias</p>
       </div>
     </div>

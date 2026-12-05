@@ -88,7 +88,7 @@ export default function Tablero() {
     <div>
       <EncabezadoPagina
         titulo={`Hola, ${miembro?.nombre.split(" ")[0] ?? ""}`}
-        descripcion={`Así va ${nombreMes(hoy).toLowerCase()} en BNB Rentals.`}
+        descripcion={`Así va ${nombreMes(hoy).toLowerCase()} en tus propiedades.`}
       />
       {error && <Aviso tipo="error">{error}</Aviso>}
       {cargando && !datos && <Cargando />}

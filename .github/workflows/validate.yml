@@ -1,4 +1,4 @@
-name: Validar BNB Admin
+name: Validar Propertia
 on:
   push:
   pull_request:

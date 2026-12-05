@@ -92,7 +92,7 @@ function Puerta() {
   if (window.location.pathname === "/activar") return <Activar />;
   if (recuperando) return <NuevaClave onListo={() => setRecuperando(false)} />;
   if (cargando) {
-    return <p className="p-10 text-sm text-gris">Cargando BNB Admin…</p>;
+    return <p className="p-10 text-sm text-gris">Cargando Propertia…</p>;
   }
   if (!sesion) return <Login />;
   if (error || !miembro?.activo) {
@@ -104,7 +104,7 @@ function Puerta() {
             <Aviso tipo="error">{error}</Aviso>
           ) : (
             <p className="text-sm text-gris">
-              Entraste como <strong>{sesion.user.email}</strong>, pero ese usuario no está autorizado en BNB Admin.
+              Entraste como <strong>{sesion.user.email}</strong>, pero ese usuario no está autorizado en Propertia.
               Pídele a un administrador que te agregue.
             </p>
           )}

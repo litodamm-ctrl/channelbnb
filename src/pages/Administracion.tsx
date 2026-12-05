@@ -150,7 +150,7 @@ function FormPago({compromiso:c,onListo}:{compromiso:Compromiso;onListo:()=>void
   }
   return <form onSubmit={guardar} className="space-y-3">
     <p className="font-medium">{c.descripcion}</p><p className="text-sm">Pendiente: {pesos(c.pendiente)}</p>
-    <Aviso>Registra aquí solo un pago que ya realizaste. Esto guarda el gasto en BNB; no transfiere dinero al proveedor.</Aviso>
+    <Aviso>Registra aquí solo un pago que ya realizaste. Esto guarda el gasto en Propertia; no transfiere dinero al proveedor.</Aviso>
     {error&&<Aviso tipo="error">{error}</Aviso>}
     <Campo etiqueta="Abono (COP)"><input className="campo" required type="number" min="0.01" max={c.pendiente} step="0.01" value={monto} onChange={e=>setMonto(e.target.value)} /></Campo>
     <Campo etiqueta="Fecha del pago"><input className="campo" required type="date" max={hoyISO()} value={fechaPago} onChange={e=>setFecha(e.target.value)} /></Campo>

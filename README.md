@@ -1,6 +1,6 @@
-# BNB Admin
+# Propertia
 
-App web interna de BNB Rentals (Cartagena) para reservas, caja, ingresos y gastos, y estados financieros.
+Sistema de gestión de propiedades utilizado por BNB Rentals (Cartagena) para reservas, caja, ingresos y gastos, y estados financieros.
 
 - **Frontend:** React 19 + Vite + Tailwind 4 (`src/`)
 - **Base de datos:** Supabase, proyecto *Bahia Padel Project* (`tvdppgtvqzbahsmjuaej`), esquema propio `bnb` separado de las tablas de Bahía Pádel
