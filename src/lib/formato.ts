@@ -9,6 +9,28 @@ export function pesos(valor: number | string | null | undefined): string {
   return cop.format(Number.isFinite(n) ? n : 0);
 }
 
+const formatosMoneda = new Map<string, Intl.NumberFormat>();
+
+// Monto en su moneda: pesos sin decimales, otras monedas con dos (US$ 502,55)
+export function dinero(valor: number | string | null | undefined, moneda: string | null | undefined = "COP"): string {
+  const m = (moneda || "COP").toUpperCase();
+  if (m === "COP") return pesos(valor);
+  if (!formatosMoneda.has(m)) {
+    try {
+      formatosMoneda.set(m, new Intl.NumberFormat("es-CO", { style: "currency", currency: m, minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+    } catch {
+      return `${m} ${Number(valor ?? 0).toFixed(2)}`;
+    }
+  }
+  const n = Number(valor ?? 0);
+  return formatosMoneda.get(m)!.format(Number.isFinite(n) ? n : 0);
+}
+
+// TRM con dos decimales: 3.523,12
+export function tasa(valor: number | string | null | undefined): string {
+  return new Intl.NumberFormat("es-CO", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(valor ?? 0));
+}
+
 // Fecha local en formato ISO (YYYY-MM-DD), sin saltos por zona horaria
 export function hoyISO(): string {
   const d = new Date();

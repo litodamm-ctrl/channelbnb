@@ -1,8 +1,8 @@
 import { useState, type FormEvent } from "react";
 import { datosDe, useConsulta, useSesion } from "../lib/sesion";
 import { mensajeError, supabase } from "../lib/supabase";
-import { descargarCSV, fecha, finMes, hoyISO, inicioMes, nombreMes } from "../lib/formato";
-import type { Movimiento } from "../lib/tipos";
+import { descargarCSV, dinero, fecha, finMes, hoyISO, inicioMes, nombreMes, pesos } from "../lib/formato";
+import type { Movimiento, Reserva } from "../lib/tipos";
 import {
   Aviso,
   Campo,
@@ -181,16 +181,31 @@ export default function Movimientos() {
         )}
       </Seccion>
 
-      <Modal titulo={nuevo ? `Registrar ${NOMBRE_TIPO[nuevo].toLowerCase()}` : ""} abierto={nuevo !== null} onCerrar={() => setNuevo(null)}>
-        {nuevo && (
-          <FormMovimiento
-            tipo={nuevo}
-            onListo={() => {
+      <Modal
+        titulo={nuevo ? `Registrar ${NOMBRE_TIPO[nuevo].toLowerCase()}` : ""}
+        abierto={nuevo !== null}
+        onCerrar={() => setNuevo(null)}
+        ancho={nuevo === "cobro" ? "max-w-3xl" : "max-w-lg"}
+      >
+        {nuevo === "cobro" ? (
+          <FormCobro
+            onListo={(texto) => {
               setNuevo(null);
-              avisar(`${NOMBRE_TIPO[nuevo]} registrado`);
+              avisar(texto);
               recargar();
             }}
           />
+        ) : (
+          nuevo && (
+            <FormMovimiento
+              tipo={nuevo}
+              onListo={() => {
+                setNuevo(null);
+                avisar(`${NOMBRE_TIPO[nuevo]} registrado`);
+                recargar();
+              }}
+            />
+          )
         )}
       </Modal>
 
@@ -418,6 +433,228 @@ function FormDocumento({ m, onListo }: { m: Movimiento; onListo: () => void }) {
       </Campo>
       <div className="flex justify-end">
         <button className="btn btn-primario">Guardar</button>
+      </div>
+    </form>
+  );
+}
+
+// Cobro de plataforma: lo que llegó al banco contra las reservas que paga.
+// La diferencia entre lo recibido y la cuenta por cobrar en pesos va a diferencia en cambio.
+function FormCobro({ onListo }: { onListo: (texto: string) => void }) {
+  const { catalogos } = useSesion();
+  const cajas = catalogos.cuentasDinero.filter((c) => c.activa);
+  const hoy = hoyISO();
+  const [f, setF] = useState({
+    fecha: hoy,
+    monto: "",
+    cuenta_dinero_id: (cajas.find((c) => c.tipo === "banco") ?? cajas[0])?.id ?? "",
+    tercero_id: catalogos.terceros.find((t) => t.canal === "airbnb")?.id ?? "",
+    descripcion: "",
+  });
+  const [buscar, setBuscar] = useState("");
+  const [elegidas, setElegidas] = useState<Set<string>>(new Set());
+  const [error, setError] = useState<string | null>(null);
+  const [guardando, setGuardando] = useState(false);
+  const cambiar = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
+
+  const tercero = catalogos.terceros.find((t) => t.id === f.tercero_id);
+  const casa = new Map(catalogos.propiedades.map((p) => [p.id, p.nombre]));
+
+  const { datos: pendientes, cargando, error: errorLista } = useConsulta(async () => {
+    let q = supabase
+      .from("reservas")
+      .select("id, huesped, propiedad_id, canal, check_in, check_out, total, comision, moneda, neto_cop, codigo_plataforma")
+      .not("asiento_id", "is", null)
+      .is("asiento_reversa_id", null)
+      .is("cobro_movimiento_id", null)
+      .order("check_in", { ascending: false })
+      .limit(500);
+    if (tercero?.canal) q = q.eq("canal", tercero.canal);
+    return datosDe(await q) as Reserva[];
+  }, [tercero?.canal]);
+
+  const filtro = buscar.trim().toLowerCase();
+  const visibles = (pendientes ?? []).filter(
+    (r) =>
+      !filtro ||
+      (r.huesped ?? "").toLowerCase().includes(filtro) ||
+      (r.codigo_plataforma ?? "").toLowerCase().includes(filtro) ||
+      (casa.get(r.propiedad_id ?? "") ?? "").toLowerCase().includes(filtro)
+  );
+  const seleccion = (pendientes ?? []).filter((r) => elegidas.has(r.id));
+  const esperado = seleccion.reduce((s, r) => s + Number(r.neto_cop ?? 0), 0);
+  const recibido = Number(String(f.monto).replace(/\./g, "").replace(",", "."));
+  const diferencia = Number.isFinite(recibido) && recibido > 0 && seleccion.length > 0 ? Math.round((recibido - esperado) * 100) / 100 : null;
+
+  function alternar(id: string) {
+    const n = new Set(elegidas);
+    if (n.has(id)) n.delete(id);
+    else n.add(id);
+    setElegidas(n);
+  }
+
+  async function guardar(e: FormEvent) {
+    e.preventDefault();
+    setError(null);
+    if (!Number.isFinite(recibido) || recibido <= 0) return setError("Escribe el valor que llegó al banco, en pesos.");
+    setGuardando(true);
+    if (seleccion.length > 0) {
+      const { error: err } = await supabase.rpc("registrar_cobro_reservas", {
+        p_fecha: f.fecha,
+        p_monto: recibido,
+        p_cuenta_dinero_id: f.cuenta_dinero_id,
+        p_reservas: seleccion.map((r) => r.id),
+        p_descripcion: f.descripcion || null,
+        p_tercero_id: f.tercero_id || null,
+      });
+      setGuardando(false);
+      if (err) return setError(mensajeError(err));
+      return onListo(
+        diferencia
+          ? `Cobro registrado con ${diferencia > 0 ? "ganancia" : "pérdida"} en cambio de ${pesos(Math.abs(diferencia))}`
+          : "Cobro registrado"
+      );
+    }
+    if (!f.descripcion.trim()) {
+      setGuardando(false);
+      return setError("Sin reservas elegidas, escribe una descripción del pago.");
+    }
+    const { error: err } = await supabase.rpc("registrar_movimiento", {
+      p_tipo: "cobro",
+      p_fecha: f.fecha,
+      p_monto: recibido,
+      p_cuenta_dinero_id: f.cuenta_dinero_id,
+      p_descripcion: f.descripcion,
+      p_tercero_id: f.tercero_id || null,
+    });
+    setGuardando(false);
+    if (err) return setError(mensajeError(err));
+    onListo("Cobro registrado");
+  }
+
+  return (
+    <form onSubmit={guardar} className="space-y-3">
+      <p className="text-sm text-gris">
+        Úsalo cuando Airbnb, Booking o Vrbo te paguen. Marca las reservas que incluye el pago: se compara lo que llegó al banco con lo que quedó por
+        cobrar en pesos al contabilizarlas, y la diferencia queda como diferencia en cambio.
+      </p>
+      {error && <Aviso tipo="error">{error}</Aviso>}
+      <div className="grid gap-3 sm:grid-cols-4">
+        <Campo etiqueta="Fecha del pago">
+          <input className="campo" type="date" value={f.fecha} max={hoy} onChange={cambiar("fecha")} required />
+        </Campo>
+        <Campo etiqueta="Llegó al banco (COP)">
+          <input className="campo num text-left" inputMode="decimal" placeholder="0" value={f.monto} onChange={cambiar("monto")} required />
+        </Campo>
+        <Campo etiqueta="Entra a">
+          <select className="campo" value={f.cuenta_dinero_id} onChange={cambiar("cuenta_dinero_id")}>
+            {cajas.map((c) => (
+              <option key={c.id} value={c.id}>{c.nombre}</option>
+            ))}
+          </select>
+        </Campo>
+        <Campo etiqueta="Plataforma">
+          <select
+            className="campo"
+            value={f.tercero_id}
+            onChange={(e) => {
+              setF({ ...f, tercero_id: e.target.value });
+              setElegidas(new Set());
+            }}
+          >
+            <option value="">Todas</option>
+            {catalogos.terceros.filter((t) => t.activo && t.canal).map((t) => (
+              <option key={t.id} value={t.id}>{t.nombre}</option>
+            ))}
+          </select>
+        </Campo>
+      </div>
+
+      <div className="rounded-md border border-linea">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-linea px-3 py-2">
+          <span className="text-sm font-medium">Reservas que incluye el pago</span>
+          <input
+            className="campo w-56 py-1.5"
+            placeholder="Buscar huésped, casa o código"
+            value={buscar}
+            onChange={(e) => setBuscar(e.target.value)}
+            aria-label="Buscar reservas"
+          />
+        </div>
+        {errorLista && <div className="p-3"><Aviso tipo="error">{errorLista}</Aviso></div>}
+        {cargando && !pendientes ? (
+          <Cargando />
+        ) : visibles.length === 0 ? (
+          <Vacio>No hay reservas contabilizadas pendientes de cobro{tercero ? ` en ${tercero.nombre}` : ""}.</Vacio>
+        ) : (
+          <div className="max-h-72 overflow-y-auto">
+            <table className="tabla">
+              <thead>
+                <tr>
+                  <th></th>
+                  <th>Huésped</th>
+                  <th>Casa</th>
+                  <th>Llegada</th>
+                  <th className="num">Neto</th>
+                  <th className="num">Por cobrar (COP)</th>
+                </tr>
+              </thead>
+              <tbody>
+                {visibles.map((r) => (
+                  <tr key={r.id} className="cursor-pointer hover:bg-[#f8f9fa]" onClick={() => alternar(r.id)}>
+                    <td>
+                      <input
+                        type="checkbox"
+                        checked={elegidas.has(r.id)}
+                        onChange={() => alternar(r.id)}
+                        onClick={(e) => e.stopPropagation()}
+                        aria-label={`Incluir a ${r.huesped ?? "sin nombre"}`}
+                      />
+                    </td>
+                    <td>{r.huesped ?? "Sin nombre"}</td>
+                    <td>{casa.get(r.propiedad_id ?? "") ?? ""}</td>
+                    <td className="whitespace-nowrap">{fecha(r.check_in)}</td>
+                    <td className="num text-gris">{dinero(Number(r.total) - Number(r.comision), r.moneda)}</td>
+                    <td className="num">{pesos(r.neto_cop)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {seleccion.length > 0 ? (
+        <div className="grid gap-px overflow-hidden rounded-md border border-linea bg-linea text-sm sm:grid-cols-3">
+          <div className="bg-white px-3 py-2">
+            <span className="block text-gris">{seleccion.length === 1 ? "1 reserva" : `${seleccion.length} reservas`}, por cobrar</span>
+            <span className="num font-semibold">{pesos(esperado)}</span>
+          </div>
+          <div className="bg-white px-3 py-2">
+            <span className="block text-gris">Llegó al banco</span>
+            <span className="num font-semibold">{Number.isFinite(recibido) && recibido > 0 ? pesos(recibido) : "Escribe el valor"}</span>
+          </div>
+          <div className="bg-white px-3 py-2">
+            <span className="block text-gris">Diferencia en cambio</span>
+            {diferencia === null ? (
+              <span className="text-gris">Sin calcular</span>
+            ) : (
+              <span className={`num font-semibold ${diferencia > 0 ? "text-entrada" : diferencia < 0 ? "text-salida" : ""}`}>
+                {diferencia === 0 ? pesos(0) : `${diferencia > 0 ? "Ganancia" : "Pérdida"} ${pesos(Math.abs(diferencia))}`}
+              </span>
+            )}
+          </div>
+        </div>
+      ) : (
+        <Campo etiqueta="Descripción" ayuda="Sin reservas marcadas, el pago abona la cuenta por cobrar de la plataforma sin calcular diferencia en cambio.">
+          <input className="campo" value={f.descripcion} onChange={cambiar("descripcion")} placeholder="Pago Airbnb semana 48" />
+        </Campo>
+      )}
+
+      <div className="flex justify-end pt-1">
+        <button className="btn btn-primario" disabled={guardando}>
+          {guardando ? "Registrando…" : "Registrar cobro"}
+        </button>
       </div>
     </form>
   );

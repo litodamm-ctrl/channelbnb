@@ -81,6 +81,10 @@ export interface Reserva {
   asiento_id: string | null;
   asiento_reversa_id: string | null;
   sincronizado_en: string | null;
+  fecha_reserva: string | null; // día en que se hizo la reserva: define la TRM
+  trm: number | null; // tasa usada al contabilizar (1 para pesos)
+  neto_cop: number | null; // cuenta por cobrar en pesos que dejó el asiento
+  cobro_movimiento_id: string | null;
 }
 
 export interface Movimiento {

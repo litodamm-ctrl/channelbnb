@@ -9,6 +9,7 @@ interface Catalogos {
   propiedades: Propiedad[];
   cuentasDinero: CuentaDinero[];
   terceros: Tercero[];
+  inicioContabilidad: string; // llegada desde la cual se contabilizan reservas
 }
 
 interface ContextoSesion {
@@ -22,7 +23,7 @@ interface ContextoSesion {
   salir: () => Promise<void>;
 }
 
-const vacios: Catalogos = { cuentas: [], centros: [], propiedades: [], cuentasDinero: [], terceros: [] };
+const vacios: Catalogos = { cuentas: [], centros: [], propiedades: [], cuentasDinero: [], terceros: [], inicioContabilidad: "1900-01-01" };
 
 const Contexto = createContext<ContextoSesion | null>(null);
 
@@ -34,14 +35,15 @@ export function ProveedorSesion({ children }: { children: ReactNode }) {
   const [catalogos, setCatalogos] = useState<Catalogos>(vacios);
 
   const recargarCatalogos = useCallback(async () => {
-    const [cuentas, centros, propiedades, cuentasDinero, terceros] = await Promise.all([
+    const [cuentas, centros, propiedades, cuentasDinero, terceros, parametros] = await Promise.all([
       supabase.from("cuentas").select("*").order("codigo"),
       supabase.from("centros_costo").select("*").order("tipo").order("nombre"),
       supabase.from("propiedades").select("*").order("nombre"),
       supabase.from("cuentas_dinero").select("*").order("tipo").order("nombre"),
       supabase.from("terceros").select("*").order("nombre"),
+      supabase.from("parametros").select("clave, valor"),
     ]);
-    const fallo = [cuentas, centros, propiedades, cuentasDinero, terceros].find((r) => r.error);
+    const fallo = [cuentas, centros, propiedades, cuentasDinero, terceros, parametros].find((r) => r.error);
     if (fallo?.error) throw fallo.error;
     setCatalogos({
       cuentas: cuentas.data as Cuenta[],
@@ -49,6 +51,9 @@ export function ProveedorSesion({ children }: { children: ReactNode }) {
       propiedades: propiedades.data as Propiedad[],
       cuentasDinero: cuentasDinero.data as CuentaDinero[],
       terceros: terceros.data as Tercero[],
+      inicioContabilidad:
+        String((parametros.data as { clave: string; valor: unknown }[]).find((p) => p.clave === "inicio_contabilidad")?.valor ?? "") ||
+        "1900-01-01",
     });
   }, []);
 

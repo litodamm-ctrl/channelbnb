@@ -34,7 +34,12 @@ export default function Configuracion() {
       {vista === "centros" && <Centros />}
       {vista === "cajas" && <Cajas />}
       {vista === "terceros" && <Terceros />}
-      {vista === "periodos" && <Periodos />}
+      {vista === "periodos" && (
+        <>
+          <InicioContabilidad />
+          <Periodos />
+        </>
+      )}
       {vista === "usuarios" && <Usuarios />}
     </div>
   );
@@ -77,9 +82,10 @@ function Hospitable() {
   async function sincronizar() {
     setOcupado(true);
     try {
-      const r = await invocarHospitable<{ reservas_recibidas: number; casas_sincronizadas: number }>({ accion: "sincronizar" });
+      const r = await invocarHospitable<{ reservas_recibidas: number; casas_sincronizadas: number; trm_error?: string | null }>({ accion: "sincronizar" });
       await recargarCatalogos();
       avisar(`Sincronizado: ${r.reservas_recibidas} reservas de ${r.casas_sincronizadas} casas`);
+      if (r.trm_error) avisar(`No se pudo actualizar la TRM (${r.trm_error}).`, "error");
       estado.recargar();
     } catch (err) {
       avisar(mensajeError(err), "error");
@@ -678,6 +684,42 @@ function Terceros() {
           <button className="btn btn-secundario justify-center">Agregar tercero</button>
         </form>
       )}
+    </Seccion>
+  );
+}
+
+function InicioContabilidad() {
+  const { catalogos, puede, recargarCatalogos } = useSesion();
+  const avisar = useAvisar();
+  const [fecha, setFecha] = useState(catalogos.inicioContabilidad);
+  const [guardando, setGuardando] = useState(false);
+
+  async function guardar(e: FormEvent) {
+    e.preventDefault();
+    setGuardando(true);
+    const { error } = await supabase.rpc("fijar_inicio_contabilidad", { p_fecha: fecha });
+    setGuardando(false);
+    if (error) return avisar(mensajeError(error), "error");
+    await recargarCatalogos();
+    avisar("Fecha de inicio guardada");
+  }
+
+  return (
+    <Seccion titulo="Inicio de la contabilidad" className="mb-6">
+      <form onSubmit={guardar} className="flex flex-wrap items-end gap-3 px-4 py-3">
+        <p className="w-full text-sm text-gris">
+          Solo se contabilizan las reservas que llegan desde esta fecha. Las anteriores se cobraron antes de usar la app: siguen en el calendario y en la
+          ocupación, pero no generan asientos.
+        </p>
+        <Campo etiqueta="Contabilizar reservas que llegan desde">
+          <input className="campo" type="date" value={fecha} onChange={(e) => setFecha(e.target.value)} disabled={!puede("admin")} required />
+        </Campo>
+        {puede("admin") && (
+          <button className="btn btn-secundario" disabled={guardando || fecha === catalogos.inicioContabilidad}>
+            {guardando ? "Guardando…" : "Guardar fecha"}
+          </button>
+        )}
+      </form>
     </Seccion>
   );
 }

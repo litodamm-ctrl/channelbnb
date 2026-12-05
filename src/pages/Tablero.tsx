@@ -45,6 +45,7 @@ export default function Tablero() {
         .eq("estado", "confirmada")
         .is("asiento_id", null)
         .lte("check_in", hoy)
+        .gte("check_in", catalogos.inicioContabilidad)
         .gt("total", 0),
       supabase
         .from("movimientos")
@@ -65,7 +66,7 @@ export default function Tablero() {
       sinPropiedad: sinPropiedad.count ?? 0,
       pagos: (datosDe(agenda) as Compromiso[]).filter((c) => !c.cancelado && Number(c.pendiente) > 0),
     };
-  }, [hoy]);
+  }, [hoy, catalogos.inicioContabilidad]);
 
   const indiceCasa = new Map(catalogos.propiedades.map((p, i) => [p.id, i]));
   const nombreCasa = new Map(catalogos.propiedades.map((p) => [p.id, p.nombre]));

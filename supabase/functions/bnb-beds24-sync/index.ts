@@ -106,6 +106,13 @@ function canalDe(b: any): string {
   return fuente.trim() === "" ? "directo" : fuente.trim().slice(0, 40);
 }
 
+// Fecha en Colombia del momento en que se hizo la reserva (para la TRM)
+function fechaBogota(v: unknown): string | null {
+  if (!v) return null;
+  const d = new Date(String(v));
+  return Number.isNaN(d.getTime()) ? null : new Intl.DateTimeFormat("en-CA", { timeZone: "America/Bogota" }).format(d);
+}
+
 function numero(v: unknown): number {
   const n = Number(v);
   return Number.isFinite(n) ? Math.max(0, Math.round(n * 100) / 100) : 0;
@@ -162,6 +169,7 @@ async function sincronizar(db: Db, completa: boolean) {
         total,
         comision,
         moneda: MONEDA,
+        fecha_reserva: fechaBogota(b.bookingTime),
         datos_beds24: b,
         sincronizado_en: inicio,
       };

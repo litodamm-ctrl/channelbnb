@@ -3,7 +3,8 @@
 // Acciones (POST JSON, con el JWT de un miembro de BNB):
 //   { "accion": "conectar", "token": "<token de acceso personal de Hospitable>" }  -> solo admin
 //   { "accion": "estado" }
-//   { "accion": "sincronizar" }  -> trae propiedades y reservas (un año atrás y un año adelante)
+//   { "accion": "sincronizar" }  -> trae la TRM, propiedades y reservas (un año atrás y un año adelante)
+//   { "accion": "trm" }          -> solo carga la TRM oficial
 //
 // Lee y escribe con conexión directa a Postgres (SUPABASE_DB_URL).
 
@@ -95,6 +96,35 @@ function canalDe(plataforma: string): string {
 }
 
 const pesos = (centavos: number) => Math.round(centavos) / 100;
+
+// Fecha en Colombia de un instante (booking_date viene en UTC)
+const diaBogota = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Bogota", year: "numeric", month: "2-digit", day: "2-digit" });
+function fechaBogota(v: unknown): string | null {
+  if (!v) return null;
+  const d = new Date(String(v));
+  return Number.isNaN(d.getTime()) ? null : diaBogota.format(d);
+}
+
+// TRM oficial (Superintendencia Financiera) desde datos.gov.co; trae lo que falte desde 2025
+async function cargarTRM(sql: Sql): Promise<number> {
+  const [u] = await sql`select coalesce(to_char(max(vigencia_desde) - 10, 'YYYY-MM-DD'), '2025-01-01') as desde from bnb.trm`;
+  const url = new URL("https://www.datos.gov.co/resource/32sa-8pi3.json");
+  url.searchParams.set("$where", `vigenciadesde >= '${u.desde}T00:00:00.000'`);
+  url.searchParams.set("$order", "vigenciadesde");
+  url.searchParams.set("$limit", "5000");
+  const r = await fetch(url, { headers: { Accept: "application/json" } });
+  if (!r.ok) throw new Error(`datos.gov.co respondió ${r.status}`);
+  const datos = (await r.json()) as { valor: string; vigenciadesde: string; vigenciahasta: string }[];
+  const filas = datos
+    .map((x) => ({ vigencia_desde: String(x.vigenciadesde).slice(0, 10), vigencia_hasta: String(x.vigenciahasta).slice(0, 10), valor: Number(x.valor) }))
+    .filter((x) => /^\d{4}-\d{2}-\d{2}$/.test(x.vigencia_desde) && x.vigencia_hasta >= x.vigencia_desde && x.valor > 0);
+  for (let i = 0; i < filas.length; i += 500) {
+    await sql`
+      insert into bnb.trm ${sql(filas.slice(i, i + 500) as any)}
+      on conflict (vigencia_desde) do update set vigencia_hasta = excluded.vigencia_hasta, valor = excluded.valor, cargado_en = now()`;
+  }
+  return filas.length;
+}
 const monto = (x: any) => Number(x?.amount ?? 0) || 0;
 
 function normalizar(s: string) {
@@ -126,6 +156,15 @@ async function sincronizar(sql: Sql) {
   if (!cred?.token) throw new Error("Hospitable no está conectado. Pega el token en Configuración > Hospitable.");
   const token = cred.token as string;
   const inicio = new Date().toISOString();
+
+  // La TRM se necesita para contabilizar las reservas en dólares; si datos.gov.co falla, la sincronización sigue
+  let trm: number | null = null;
+  let trmError: string | null = null;
+  try {
+    trm = await cargarTRM(sql);
+  } catch (e) {
+    trmError = e instanceof Error ? e.message : String(e);
+  }
 
   const props = await todo(token, "/properties");
   const lista = props.map((p: any) => ({ id: String(p.id), name: p.name ?? p.public_name ?? String(p.id) }));
@@ -181,6 +220,7 @@ async function sincronizar(sql: Sql) {
         total,
         comision: Math.min(comision, total),
         moneda: String(fin.currency ?? "COP").toUpperCase(),
+        fecha_reserva: fechaBogota(r.booking_date),
         datos_hospitable: sql.json(r),
         sincronizado_en: inicio,
       });
@@ -208,6 +248,7 @@ async function sincronizar(sql: Sql) {
           total = excluded.total,
           comision = excluded.comision,
           moneda = excluded.moneda,
+          fecha_reserva = excluded.fecha_reserva,
           datos_hospitable = excluded.datos_hospitable,
           sincronizado_en = excluded.sincronizado_en`;
     }
@@ -221,6 +262,8 @@ async function sincronizar(sql: Sql) {
     casas_sincronizadas: casas.length,
     propiedades_sin_asignar: lista.filter((p) => !asignadas.has(p.id)),
     sincronizado_en: inicio,
+    trm_cargadas: trm,
+    trm_error: trmError,
   };
 }
 
@@ -253,6 +296,9 @@ Deno.serve(async (req) => {
     }
     if (cuerpo.accion === "sincronizar") {
       return respuesta(await sincronizar(sql));
+    }
+    if (cuerpo.accion === "trm") {
+      return respuesta({ trm_cargadas: await cargarTRM(sql) });
     }
     if (cuerpo.accion === "estado") {
       const cred = await leer(sql, "hospitable_token");

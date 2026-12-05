@@ -6,10 +6,12 @@ import {
   NOMBRE_ESTADO,
   colorFachada,
   deISO,
+  dinero,
   fecha,
   fechaHora,
   finMes,
   hoyISO,
+  tasa,
   inicioMes,
   nombreCanal,
   nombreMes,
@@ -76,15 +78,18 @@ export default function Reservas() {
     setOcupado("sync");
     try {
       let recibidas = 0;
+      let errorTrm: string | null = null;
       if (hospitable.datos?.conectado) {
-        const r = await invocarHospitable<{ reservas_recibidas: number }>({ accion: "sincronizar" });
+        const r = await invocarHospitable<{ reservas_recibidas: number; trm_error?: string | null }>({ accion: "sincronizar" });
         recibidas += r.reservas_recibidas;
+        errorTrm = r.trm_error ?? null;
       }
       if (beds24.datos?.conectado) {
         const r = await invocarBeds24<{ reservas_recibidas: number }>({ accion: "sincronizar" });
         recibidas += r.reservas_recibidas;
       }
       avisar(`Sincronizado: ${recibidas} reservas recibidas`);
+      if (errorTrm) avisar(`No se pudo actualizar la TRM (${errorTrm}). Las reservas en dólares nuevas esperarán a la próxima sincronización.`, "error");
       recargar();
       beds24.recargar();
       hospitable.recargar();
@@ -100,10 +105,11 @@ export default function Reservas() {
     try {
       const { data, error: err } = await supabase.rpc("contabilizar_reservas", { p_hasta: hoyISO() });
       if (err) throw err;
-      const r = data as { contabilizadas: number; revertidas: number; omitidas_por_moneda: number };
+      const r = data as { contabilizadas: number; revertidas: number; omitidas_por_moneda: number; omitidas_sin_trm?: number };
       const partes = [`${r.contabilizadas} reservas contabilizadas`];
       if (r.revertidas) partes.push(`${r.revertidas} cancelaciones reversadas`);
-      if (r.omitidas_por_moneda) partes.push(`${r.omitidas_por_moneda} omitidas por no estar en pesos`);
+      if (r.omitidas_sin_trm) partes.push(`${r.omitidas_sin_trm} en dólares esperan la TRM del día en que se reservaron (sincroniza Hospitable para cargarla)`);
+      if (r.omitidas_por_moneda) partes.push(`${r.omitidas_por_moneda} omitidas por estar en una moneda distinta a pesos o dólares`);
       avisar(partes.join(", "));
       recargar();
     } catch (e) {
@@ -282,10 +288,10 @@ export default function Reservas() {
                     <td>{fecha(r.check_in)}</td>
                     <td>{fecha(r.check_out)}</td>
                     <td className="num">{r.noches}</td>
-                    <td className="num">{pesos(r.total)}</td>
-                    <td className="num text-gris">{pesos(r.comision)}</td>
+                    <td className="num">{dinero(r.total, r.moneda)}</td>
+                    <td className="num text-gris">{dinero(r.comision, r.moneda)}</td>
                     <td>{NOMBRE_ESTADO[r.estado] ?? r.estado}</td>
-                    <td className="text-gris">{estadoContable(r)}</td>
+                    <td className="text-gris">{estadoContable(r, catalogos.inicioContabilidad)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -310,14 +316,18 @@ export default function Reservas() {
   );
 }
 
-function estadoContable(r: Reserva) {
+function estadoContable(r: Reserva, inicio: string) {
   if (r.asiento_reversa_id) return "Reversada";
+  if (r.asiento_id && r.cobro_movimiento_id) return "Cobrada";
   if (r.asiento_id) return "Contabilizada";
+  if (r.check_in < inicio) return "Antes del inicio";
   if (r.estado === "confirmada" && r.total > 0) return "Pendiente";
   return "";
 }
 
 function DetalleReserva({ r, casa }: { r: Reserva; casa: string }) {
+  const { catalogos } = useSesion();
+  const inicio = catalogos.inicioContabilidad;
   const filas: [string, string][] = [
     ["Casa", casa],
     ["Canal", nombreCanal(r.canal)],
@@ -326,12 +336,26 @@ function DetalleReserva({ r, casa }: { r: Reserva; casa: string }) {
     ["Salida", fecha(r.check_out, true)],
     ["Noches", String(r.noches)],
     ["Huéspedes", [r.adultos ? `${r.adultos} adultos` : "", r.ninos ? `${r.ninos} niños` : ""].filter(Boolean).join(", ") || "Sin dato"],
-    ["Total", pesos(r.total)],
-    ["Comisión", pesos(r.comision)],
-    ["Neto a recibir", pesos(r.total - r.comision)],
+    ["Reservada el", r.fecha_reserva ? fecha(r.fecha_reserva, true) : ""],
+    ["Total", dinero(r.total, r.moneda)],
+    ["Comisión", dinero(r.comision, r.moneda)],
+    ["Neto a recibir", dinero(r.total - r.comision, r.moneda)],
+    ...(r.moneda !== "COP"
+      ? ([
+          [
+            "TRM",
+            r.trm
+              ? `${tasa(r.trm)}, del ${fecha(r.fecha_reserva, true)}`
+              : r.fecha_reserva
+                ? `Se usa la del ${fecha(r.fecha_reserva, true)}, día de la reserva`
+                : "Falta la fecha de la reserva",
+          ],
+          ["Neto en pesos", r.neto_cop !== null ? pesos(r.neto_cop) : ""],
+        ] as [string, string][])
+      : []),
     ["Correo", r.email ?? ""],
     ["Teléfono", r.telefono ?? ""],
-    ["Contabilidad", estadoContable(r) || "No aplica"],
+    ["Contabilidad", estadoContable(r, inicio) || "No aplica"],
     ["Código de la plataforma", r.codigo_plataforma ?? ""],
     ["Origen", r.beds24_id ? `Beds24 #${r.beds24_id}` : r.hospitable_id ? "Hospitable" : "Registrada a mano"],
   ];
