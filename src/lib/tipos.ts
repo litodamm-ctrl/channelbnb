@@ -115,3 +115,97 @@ export interface SaldoCuenta {
   creditos: number;
   saldo: number;
 }
+
+// Mensajería con huéspedes
+export interface Conversacion {
+  reserva_id: string;
+  huesped: string | null;
+  propiedad_id: string | null;
+  propiedad: string | null;
+  canal: string;
+  estado: string;
+  check_in: string;
+  check_out: string;
+  ultimo_cuerpo: string | null;
+  ultimo_remitente: "huesped" | "anfitrion";
+  ultimo_en: string;
+  no_leidos: number;
+  borrador_pendiente: boolean;
+  archivada: boolean;
+}
+
+export interface Mensaje {
+  id: string;
+  reserva_id: string;
+  remitente: "huesped" | "anfitrion";
+  origen: string | null;
+  autor: string | null;
+  cuerpo: string;
+  adjuntos: { type?: string; url?: string }[];
+  enviado_en: string;
+}
+
+export interface Borrador {
+  id: string;
+  reserva_id: string;
+  texto: string;
+  origen: "ia" | "plantilla";
+  modelo: string | null;
+  estado: "pendiente" | "enviado" | "descartado";
+  creado_en: string;
+}
+
+export interface Guia {
+  propiedad_id: string;
+  direccion: string | null;
+  como_llegar: string | null;
+  acceso: string | null;
+  wifi_red: string | null;
+  wifi_clave: string | null;
+  hora_check_in: string | null;
+  hora_check_out: string | null;
+  parqueo: string | null;
+  reglas: string | null;
+  casa_info: string | null;
+  recomendaciones: string | null;
+  emergencias: string | null;
+  notas_agente: string | null;
+}
+
+export interface Plantilla {
+  id: string;
+  titulo: string;
+  cuerpo: string;
+  categoria: string | null;
+  orden: number;
+  activa: boolean;
+}
+
+export interface Automatizacion {
+  id: string;
+  nombre: string;
+  momento: "al_confirmar" | "antes_llegada" | "dia_llegada" | "despues_llegada" | "antes_salida" | "dia_salida" | "despues_salida";
+  dias: number;
+  hora: string;
+  cuerpo: string;
+  canales: string[] | null;
+  propiedades: string[] | null;
+  activa: boolean;
+}
+
+export interface Resena {
+  id: string;
+  hospitable_id: string;
+  propiedad_id: string | null;
+  reserva_id: string | null;
+  plataforma: string | null;
+  huesped: string | null;
+  calificacion: number | null;
+  publica: string | null;
+  privada: string | null;
+  respuesta: string | null;
+  respondida_en: string | null;
+  publicada_en: string | null;
+  puede_responder: boolean;
+  borrador: string | null;
+}

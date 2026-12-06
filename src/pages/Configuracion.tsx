@@ -1,11 +1,11 @@
 import { useState, type FormEvent } from "react";
 import { datosDe, useConsulta, useSesion } from "../lib/sesion";
-import { invocarBeds24, invocarHospitable, mensajeError, supabase } from "../lib/supabase";
+import { invocarBeds24, invocarHospitable, invocarMensajes, mensajeError, supabase } from "../lib/supabase";
 import { fechaHora, hoyISO, nombreMes, sumarMeses } from "../lib/formato";
 import type { Miembro } from "../lib/tipos";
 import { Aviso, Campo, Cargando, EncabezadoPagina, Pestanas, Seccion, Vacio, useAvisar } from "../components/ui";
 
-type Vista = "hospitable" | "beds24" | "casas" | "cuentas" | "centros" | "cajas" | "terceros" | "periodos" | "usuarios";
+type Vista = "hospitable" | "agente" | "beds24" | "casas" | "cuentas" | "centros" | "cajas" | "terceros" | "periodos" | "usuarios";
 
 export default function Configuracion() {
   const [vista, setVista] = useState<Vista>("hospitable");
@@ -17,6 +17,7 @@ export default function Configuracion() {
         onCambio={setVista}
         opciones={[
           { valor: "hospitable", etiqueta: "Hospitable" },
+          { valor: "agente", etiqueta: "Agente IA" },
           { valor: "beds24", etiqueta: "Beds24" },
           { valor: "casas", etiqueta: "Casas" },
           { valor: "cuentas", etiqueta: "Plan de cuentas" },
@@ -28,6 +29,7 @@ export default function Configuracion() {
         ]}
       />
       {vista === "hospitable" && <Hospitable />}
+      {vista === "agente" && <Agente />}
       {vista === "beds24" && <Beds24 />}
       {vista === "casas" && <Casas />}
       {vista === "cuentas" && <PlanCuentas />}
@@ -137,7 +139,7 @@ function Hospitable() {
             <form onSubmit={conectar} className="max-w-xl space-y-3">
               <ol className="list-decimal space-y-1 pl-5 text-gris">
                 <li>En Hospitable entra a Apps, API access, Access tokens.</li>
-                <li>Crea un token con permiso de lectura de propiedades y reservas.</li>
+                <li>Crea un token con permiso Read y Write. Read basta para reservas y contabilidad; Write hace falta para responder mensajes y reseñas desde el inbox.</li>
                 <li>Pégalo aquí. Queda guardado en la base de datos y solo lo usa el servidor.</li>
               </ol>
               <Campo etiqueta="Token de acceso de Hospitable">
@@ -888,5 +890,182 @@ function Usuarios() {
         </div>
       )}
     </Seccion>
+  );
+}
+
+// ---------- Agente de IA ----------
+
+interface EstadoAgente {
+  conectado: boolean;
+  conectado_en: string | null;
+  termina_en: string | null;
+  modelos: string[];
+  modelo: string | null;
+}
+
+interface ConfigAgente {
+  modelo: string | null;
+  instrucciones: string;
+  sugerir_automatico: boolean;
+}
+
+function Agente() {
+  const { puede } = useSesion();
+  const avisar = useAvisar();
+  const [clave, setClave] = useState("");
+  const [ocupado, setOcupado] = useState(false);
+  const [f, setF] = useState<ConfigAgente | null>(null);
+
+  const estado = useConsulta(async () => {
+    const [e, p] = await Promise.all([
+      invocarMensajes<EstadoAgente>({ accion: "agente_estado" }),
+      supabase.from("parametros").select("valor").eq("clave", "agente").maybeSingle(),
+    ]);
+    const v = (datosDe(p) as { valor: Partial<ConfigAgente> } | null)?.valor ?? {};
+    setF({ modelo: v.modelo ?? e.modelo ?? null, instrucciones: v.instrucciones ?? "", sugerir_automatico: v.sugerir_automatico !== false });
+    return e;
+  }, []);
+
+  async function conectar(e: FormEvent) {
+    e.preventDefault();
+    setOcupado(true);
+    try {
+      const r = await invocarMensajes<{ modelo: string | null; modelos: string[] }>({ accion: "agente_conectar", clave });
+      setClave("");
+      avisar(r.modelo ? `Agente conectado con ${r.modelo}` : "Agente conectado");
+      estado.recargar();
+    } catch (err) {
+      avisar(mensajeError(err), "error");
+    } finally {
+      setOcupado(false);
+    }
+  }
+
+  async function desconectar() {
+    setOcupado(true);
+    try {
+      await invocarMensajes({ accion: "agente_desconectar" });
+      avisar("Agente desconectado. La clave se borró de la base de datos.");
+      estado.recargar();
+    } catch (err) {
+      avisar(mensajeError(err), "error");
+    } finally {
+      setOcupado(false);
+    }
+  }
+
+  async function guardar(e: FormEvent) {
+    e.preventDefault();
+    if (!f) return;
+    setOcupado(true);
+    const { error } = await supabase.rpc("guardar_parametro", {
+      p_clave: "agente",
+      p_valor: { modelo: f.modelo, instrucciones: f.instrucciones.trim(), sugerir_automatico: f.sugerir_automatico },
+    });
+    setOcupado(false);
+    if (error) return avisar(mensajeError(error), "error");
+    avisar("Ajustes del agente guardados");
+  }
+
+  if (estado.cargando && !estado.datos) return <Cargando />;
+  const d = estado.datos;
+  const admin = puede("admin");
+
+  return (
+    <div className="space-y-6">
+      {estado.error && <Aviso tipo="error">{estado.error}</Aviso>}
+      <Seccion titulo="Conexión con OpenAI">
+        <div className="space-y-4 px-4 py-4 text-sm">
+          <p className="max-w-2xl text-gris">
+            El agente lee la conversación, la reserva, la guía de la casa y tus respuestas guardadas, y deja un borrador en el inbox. Nunca envía solo:
+            alguien del equipo lo revisa y lo envía.
+          </p>
+          {d?.conectado ? (
+            <Aviso tipo="ok">
+              Conectado desde el {fechaHora(d.conectado_en)} con la clave que termina en {d.termina_en}
+            </Aviso>
+          ) : (
+            <p className="text-gris">El agente no está conectado.</p>
+          )}
+          {admin ? (
+            <form onSubmit={conectar} className="max-w-xl space-y-3">
+              <ol className="list-decimal space-y-1 pl-5 text-gris">
+                <li>
+                  Entra a platform.openai.com con tu cuenta y activa la facturación (Settings, Billing). Es aparte de la suscripción de ChatGPT Plus: se paga
+                  por uso, normalmente centavos de dólar por borrador.
+                </li>
+                <li>En API keys crea una clave nueva para Propertia.</li>
+                <li>Pégala aquí. Queda guardada en la base de datos y solo la usa el servidor.</li>
+              </ol>
+              <Campo etiqueta="Clave de la API de OpenAI">
+                <input className="campo" type="password" autoComplete="off" value={clave} onChange={(e) => setClave(e.target.value)} required />
+              </Campo>
+              <div className="flex flex-wrap gap-2">
+                <button className="btn btn-primario" disabled={ocupado}>
+                  {d?.conectado ? "Cambiar clave" : "Conectar agente"}
+                </button>
+                {d?.conectado && (
+                  <button type="button" className="btn btn-secundario" disabled={ocupado} onClick={desconectar}>
+                    Desconectar
+                  </button>
+                )}
+              </div>
+            </form>
+          ) : (
+            <p className="text-gris">Solo un administrador conecta o cambia la clave.</p>
+          )}
+        </div>
+      </Seccion>
+
+      {f && (
+        <Seccion titulo="Cómo responde">
+          <form onSubmit={guardar} className="max-w-2xl space-y-4 px-4 py-4 text-sm">
+            <Campo etiqueta="Modelo" ayuda="Los modelos mini son rápidos y baratos, y alcanzan para responder huéspedes.">
+              <select
+                className="campo"
+                value={f.modelo ?? ""}
+                onChange={(e) => setF({ ...f, modelo: e.target.value || null })}
+                disabled={!admin || !d?.modelos.length}
+              >
+                {!d?.modelos.length && <option value="">Conecta el agente para elegir</option>}
+                {(d?.modelos ?? []).map((m) => (
+                  <option key={m} value={m}>{m}</option>
+                ))}
+              </select>
+            </Campo>
+            <Campo
+              etiqueta="Instrucciones para el agente"
+              ayuda="Tono, cómo se presenta el equipo, políticas que siempre aplican (mascotas, visitas, entrada temprana). Lo de cada casa va en su guía."
+            >
+              <textarea
+                className="campo min-h-36"
+                value={f.instrucciones}
+                onChange={(e) => setF({ ...f, instrucciones: e.target.value })}
+                disabled={!admin}
+                maxLength={4000}
+              />
+            </Campo>
+            <label className="flex items-start gap-2">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={f.sugerir_automatico}
+                onChange={(e) => setF({ ...f, sugerir_automatico: e.target.checked })}
+                disabled={!admin}
+              />
+              <span>
+                Dejar un borrador listo cuando escribe un huésped
+                <span className="block text-xs text-gris">Si lo apagas, el borrador se pide con el botón en cada conversación.</span>
+              </span>
+            </label>
+            {admin && (
+              <button className="btn btn-primario" disabled={ocupado}>
+                Guardar ajustes
+              </button>
+            )}
+          </form>
+        </Seccion>
+      )}
+    </div>
   );
 }

@@ -5,6 +5,8 @@ import { useSesion } from "../lib/sesion";
 const NAV = [
   { a: "/", texto: "Tablero", icono: "M3 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6H8v6H4a1 1 0 0 1-1-1z" },
   { a: "/reservas", texto: "Reservas", icono: "M4 6h14v13H4zM4 10h14M8 3v4M14 3v4" },
+  { a: "/inbox", texto: "Inbox", icono: "M4 5h14v10H9l-4 3v-3H4z" },
+  { a: "/experiencia", texto: "Experiencia del huésped", icono: "M11 18s-6-3.6-6-8a3.5 3.5 0 0 1 6-2.4A3.5 3.5 0 0 1 17 10c0 4.4-6 8-6 8z" },
   { a: "/movimientos", texto: "Ingresos y gastos", icono: "M5 8h12l-3-3M17 14H5l3 3" },
   { a: "/administracion", texto: "Administración", icono: "M4 6h14v13H4zM4 10h14M8 3v4M14 3v4M8 14h6" },
   { a: "/caja", texto: "Caja", icono: "M3 7h16v11H3zM3 11h16M7 15h3" },

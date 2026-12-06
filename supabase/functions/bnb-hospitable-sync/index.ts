@@ -273,6 +273,16 @@ Deno.serve(async (req) => {
 
   const sql = postgres(Deno.env.get("SUPABASE_DB_URL")!, { prepare: false, max: 1 });
   try {
+    // Tarea programada (cada hora): solo puede sincronizar, con el secreto guardado en la base
+    const secreto = req.headers.get("x-cron-secreto");
+    if (secreto) {
+      const cfg = await leer(sql, "cron_mensajes");
+      const cuerpo = await req.json().catch(() => ({}));
+      if (!cfg?.secreto || cfg.secreto !== secreto || cuerpo.accion !== "sincronizar") return respuesta({ error: "No autorizado" }, 401);
+      const cred = await leer(sql, "hospitable_token");
+      if (!cred?.token) return respuesta({ omitido: "Hospitable no está conectado" });
+      return respuesta(await sincronizar(sql));
+    }
     const auth = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, {
       auth: { persistSession: false, autoRefreshToken: false },
     });
@@ -280,7 +290,7 @@ Deno.serve(async (req) => {
     const { data: quien, error } = await auth.auth.getUser(jwt);
     if (error || !quien?.user) return respuesta({ error: "Sesión no válida" }, 401);
     const [m] = await sql`select rol from bnb.miembros where user_id = ${quien.user.id} and activo`;
-    if (!m) return respuesta({ error: "No eres miembro de BNB Admin" }, 403);
+    if (!m) return respuesta({ error: "No eres miembro de Propertia" }, 403);
 
     const cuerpo = await req.json().catch(() => ({}));
     if (cuerpo.accion === "conectar") {

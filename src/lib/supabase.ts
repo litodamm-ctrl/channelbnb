@@ -31,6 +31,10 @@ export function invocarHospitable<T = any>(cuerpo: Record<string, unknown>): Pro
   return invocar<T>("bnb-hospitable-sync", cuerpo);
 }
 
+export function invocarMensajes<T = any>(cuerpo: Record<string, unknown>): Promise<T> {
+  return invocar<T>("bnb-mensajes", cuerpo);
+}
+
 export async function invocar<T = any>(funcion: string, cuerpo: Record<string, unknown>): Promise<T> {
   const { data, error } = await supabase.functions.invoke(funcion, { body: cuerpo });
   if (error) {

@@ -5,6 +5,7 @@ Sistema de gestión de propiedades utilizado por BNB Rentals (Cartagena) para re
 - **Frontend:** React 19 + Vite + Tailwind 4 (`src/`)
 - **Base de datos:** Supabase, proyecto *Bahia Padel Project* (`tvdppgtvqzbahsmjuaej`), esquema propio `bnb` separado de las tablas de Bahía Pádel
 - **Reservas:** Edge Functions `bnb-hospitable-sync` (Hospitable, mientras se usa) y `bnb-beds24-sync` (Beds24, cuando se migre)
+- **Mensajes, agente de IA y reseñas:** Edge Function `bnb-mensajes` (Hospitable para los mensajes y reseñas, OpenAI para los borradores)
 - **Usuarios:** Edge Function `bnb-usuarios`, que crea la cuenta y devuelve un enlace de activación de un solo uso
 - **Publicación:** Netlify (sitio `channelbnb`), despliegue automático desde `main`
 
@@ -14,8 +15,10 @@ Sistema de gestión de propiedades utilizado por BNB Rentals (Cartagena) para re
 2. **Usuarios.** El primer administrador (casa915ctg@gmail.com) ya existe. Los demás se invitan desde Configuración → Usuarios: la app crea la cuenta y entrega un enlace `/activar?token=…` para compartir por WhatsApp. El enlace sirve una vez y vence; si vence, se invita de nuevo.
 3. **Correr la app local:** `npm install` y `npm run dev`. Las variables están en `.env` (URL y clave publicable de Supabase).
 4. **Publicar en Netlify:** conectar el repositorio; `netlify.toml` ya define el build y la redirección de rutas. Agregar en Netlify las mismas dos variables de `.env`.
-5. **Conectar Hospitable:** en Hospitable, Apps → API access → crear un token de acceso con lectura de propiedades y reservas. Pegarlo en Configuración → Hospitable y sincronizar. Las casas se asignan solas cuando el nombre coincide; las demás se asignan a mano. Los montos llegan en centavos y se convierten a pesos: compara las primeras reservas con Hospitable antes de contabilizarlas.
+5. **Conectar Hospitable:** en Hospitable, Apps → API access → crear un token de acceso con permiso Read y Write (Write hace falta para responder mensajes y reseñas desde el inbox). Pegarlo en Configuración → Hospitable y sincronizar. Las casas se asignan solas cuando el nombre coincide; las demás se asignan a mano. Los montos llegan en centavos y se convierten a pesos: compara las primeras reservas con Hospitable antes de contabilizarlas.
 6. **Conectar Beds24 (cuando exista la cuenta):** antes, volver a desplegar `bnb-beds24-sync` desde este repositorio (incluye la deduplicación con Hospitable por código de plataforma). en Beds24, Settings → Apps & Integrations → API → crear un código de invitación con lectura de reservas (incluidos datos personales y financieros) y propiedades. Pegarlo en Configuración → Beds24, sincronizar y asignar cada habitación a su casa.
+
+7. **Conectar el agente de IA (opcional):** en platform.openai.com activar la facturación de la API (es aparte de ChatGPT Plus), crear una clave en API keys y pegarla en Configuración → Agente IA. Ahí se elige el modelo y se escriben las instrucciones del agente.
 
 ## Cómo funciona la contabilidad
 
@@ -40,12 +43,14 @@ La seguridad vive en la base de datos: RLS en todas las tablas y escritura conta
 
 ```
 src/
-  pages/        Tablero, Reservas, Movimientos, Caja, Reportes, Configuracion, Login
+  pages/        Tablero, Reservas, Inbox, Experiencia, Movimientos, Administracion, Caja, Reportes, Configuracion, Login
   components/   Layout y componentes de interfaz
   lib/          Cliente de Supabase, sesión, formatos y tipos
 supabase/
   migrations/   Esquema, funciones contables, reportes, datos iniciales y usuarios
-  functions/bnb-beds24-sync/   Sincronización con Beds24
+  functions/bnb-hospitable-sync/   Casas y reservas desde Hospitable
+  functions/bnb-beds24-sync/       Sincronización con Beds24
+  functions/bnb-mensajes/          Inbox, agente de IA y reseñas
 ```
 
 ## Pendiente
@@ -82,3 +87,11 @@ Una vez contabilizada, una reserva conserva monto, comisión, moneda, fecha de l
 
 `bnb.parametros.inicio_contabilidad` (hoy 2026-12-01): solo se contabilizan reservas con llegada desde esa fecha. Las anteriores ya se cobraron fuera de la app. Un admin la cambia en `Configuración → Cierre de meses`; no se puede mover después de reservas ya contabilizadas.
 
+## Inbox y experiencia del huésped
+
+- **Inbox.** Muestra las conversaciones de las reservas activas y de las que salieron en los últimos 30 días. Los mensajes se traen de Hospitable al abrir el inbox y cada minuto mientras esté abierto: solo se piden las conversaciones cuyo último mensaje cambió. Las respuestas se envían por Hospitable, que limita a 2 mensajes por minuto por reserva.
+- **Agente de IA.** Usa la clave de OpenAI de la empresa, guardada en `bnb.integraciones` (solo la lee el servidor). Redacta con la conversación, la reserva, la guía de la casa, las respuestas guardadas y las instrucciones de Configuración → Agente IA. **Nunca envía:** deja un borrador que una persona revisa, edita y envía. Si "Dejar un borrador listo" está activo, el borrador se genera solo cuando un huésped escribe y el inbox está abierto.
+- **Guía de cada casa** (`bnb.guias`): dirección, acceso, wifi, horarios, reglas, recomendaciones y notas internas para el agente. El agente solo comparte el acceso si la llegada es en 2 días o menos.
+- **Respuestas guardadas** (`bnb.plantillas`): se insertan desde el inbox con variables como `{huesped}`, `{casa}`, `{llegada}`, `{wifi_clave}`.
+- **Mensajes automáticos** (`bnb.automatizaciones`): se configuran y se ven en vista previa, pero **están apagados**: mientras se use Hospitable, los envía Hospitable. Se encienden al migrar a Beds24, con una tarea programada que llame a `bnb-mensajes` con la acción `cron` y el encabezado `x-cron-secreto` (secreto guardado en `bnb.integraciones`, clave `cron_mensajes`). Esa tarea todavía no existe.
+- **Reseñas** (`bnb.resenas`): se traen de Hospitable con un botón, el agente propone una respuesta y se publica por Hospitable. La ruta de la API para responder reseñas está por confirmar con la primera respuesta real.
