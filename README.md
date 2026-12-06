@@ -68,13 +68,15 @@ supabase/
 
 Una vez contabilizada, una reserva conserva monto, comisión, moneda, fecha de llegada y casa aunque Hospitable o Beds24 los cambien después (trigger `bnb.tg_reserva_contabilizada`). El estado sí se actualiza, así que una cancelación genera su reversa. El dato nuevo de la plataforma queda en `datos_hospitable` o `datos_beds24` para que el contador lo ajuste si hace falta.
 
-## Reservas en dólares (TRM)
+## Reservas en dólares: liquidación con TRM manual
 
-- Hospitable entrega casi todas las reservas en USD. Se guardan en su moneda (`total`, `comision`, `moneda`) y con `fecha_reserva`, el día en que el huésped reservó (hora de Colombia).
-- Al contabilizar, una reserva en USD se pasa a pesos con la TRM oficial vigente en `fecha_reserva` (`bnb.trm_de`). El asiento queda fechado el día de llegada y guarda en la reserva `trm` y `neto_cop` (la cuenta por cobrar en pesos).
-- La TRM se carga sola desde datos.gov.co (dataset `32sa-8pi3`, Superintendencia Financiera) en cada sincronización de Hospitable, o con `{ "accion": "trm" }`. Si una reserva no tiene TRM cargada, se omite y se avisa.
-- Cobro de reservas (`Ingresos y gastos → Cobro de plataforma`): se marcan las reservas que incluye el pago y se escribe lo que llegó al banco en pesos. `bnb.registrar_cobro_reservas` cancela la cuenta por cobrar de esas reservas y lleva la diferencia a 421020 (ganancia) o 530525 (pérdida) por diferencia en cambio. Rechaza diferencias mayores al 20 %. Si se anula el cobro, las reservas vuelven a quedar por cobrar.
-- Reportes de ocupación y flujo proyectado convierten a pesos (`bnb.en_pesos`): con la TRM usada si ya se contabilizó, y si no con la del día de la reserva o la última disponible.
+- Hospitable entrega casi todas las reservas en USD. Se guardan en su moneda (`total`, `comision`, `moneda`) con `fecha_reserva`.
+- No hay TRM automática. Las reservas en dólares no se contabilizan al llegar el huésped: quedan "por liquidar".
+- El día que llega la transferencia, el operador va a `Ingresos y gastos → Cobro de plataforma`, marca las reservas que incluye y escribe la TRM que aplicó el banco y lo que llegó en pesos. `bnb.liquidar_pago` registra en un solo asiento, con esa fecha: banco (lo recibido), ingreso de alojamiento y comisión de la plataforma por casa (USD × TRM, redondeado a pesos) y, como gasto bancario (530505), lo que el banco descontó. Si llegó de más, va a 421020.
+- Rechaza una TRM fuera de 1.000–10.000, diferencias mayores al 20 % y reservas ya liquidadas. Si se anula la liquidación, las reservas vuelven a quedar por liquidar.
+- Las reservas en pesos (Booking) se siguen causando el día de llegada con `Contabilizar`; su pago se registra con la misma pantalla y cancela la cuenta por cobrar.
+- Una reserva liquidada que luego se cancela no se reversa sola: el reembolso lo registra el contador.
+- `bnb.trm` se sigue cargando desde datos.gov.co solo como referencia (se muestra junto al campo de TRM) y para estimar en pesos los reportes de ocupación y flujo proyectado.
 
 ## Inicio de la contabilidad
 

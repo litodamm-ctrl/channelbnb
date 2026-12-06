@@ -105,11 +105,11 @@ export default function Reservas() {
     try {
       const { data, error: err } = await supabase.rpc("contabilizar_reservas", { p_hasta: hoyISO() });
       if (err) throw err;
-      const r = data as { contabilizadas: number; revertidas: number; omitidas_por_moneda: number; omitidas_sin_trm?: number };
-      const partes = [`${r.contabilizadas} reservas contabilizadas`];
+      const r = data as { contabilizadas: number; revertidas: number; por_liquidar?: number; canceladas_ya_liquidadas?: number };
+      const partes = [`${r.contabilizadas} reservas en pesos contabilizadas`];
       if (r.revertidas) partes.push(`${r.revertidas} cancelaciones reversadas`);
-      if (r.omitidas_sin_trm) partes.push(`${r.omitidas_sin_trm} en dólares esperan la TRM del día en que se reservaron (sincroniza Hospitable para cargarla)`);
-      if (r.omitidas_por_moneda) partes.push(`${r.omitidas_por_moneda} omitidas por estar en una moneda distinta a pesos o dólares`);
+      if (r.por_liquidar) partes.push(`${r.por_liquidar} en dólares se registran al liquidar el pago en Ingresos y gastos`);
+      if (r.canceladas_ya_liquidadas) partes.push(`${r.canceladas_ya_liquidadas} canceladas que ya se liquidaron: registra el reembolso a mano`);
       avisar(partes.join(", "));
       recargar();
     } catch (e) {
@@ -126,7 +126,7 @@ export default function Reservas() {
     <div>
       <EncabezadoPagina
         titulo="Reservas"
-        descripcion="Calendario de las casas. Las reservas llegan desde Hospitable o Beds24; el ingreso se contabiliza el día de llegada."
+        descripcion="Calendario de las casas. Las reservas llegan desde Hospitable o Beds24. Las de pesos se contabilizan el día de llegada; las de dólares, cuando se liquida el pago."
         acciones={
           <>
             {puede("admin") && (
@@ -318,9 +318,10 @@ export default function Reservas() {
 
 function estadoContable(r: Reserva, inicio: string) {
   if (r.asiento_reversa_id) return "Reversada";
-  if (r.asiento_id && r.cobro_movimiento_id) return "Cobrada";
+  if (r.asiento_id && r.cobro_movimiento_id) return r.moneda === "COP" ? "Cobrada" : "Liquidada";
   if (r.asiento_id) return "Contabilizada";
   if (r.check_in < inicio) return "Antes del inicio";
+  if (r.moneda !== "COP" && r.estado === "confirmada" && r.total > 0) return r.check_in <= hoyISO() ? "Por liquidar" : "";
   if (r.estado === "confirmada" && r.total > 0) return "Pendiente";
   return "";
 }
@@ -342,14 +343,7 @@ function DetalleReserva({ r, casa }: { r: Reserva; casa: string }) {
     ["Neto a recibir", dinero(r.total - r.comision, r.moneda)],
     ...(r.moneda !== "COP"
       ? ([
-          [
-            "TRM",
-            r.trm
-              ? `${tasa(r.trm)}, del ${fecha(r.fecha_reserva, true)}`
-              : r.fecha_reserva
-                ? `Se usa la del ${fecha(r.fecha_reserva, true)}, día de la reserva`
-                : "Falta la fecha de la reserva",
-          ],
+          ["TRM", r.trm ? `${tasa(r.trm)}, la del día en que llegó el pago` : "Se escribe al liquidar el pago"],
           ["Neto en pesos", r.neto_cop !== null ? pesos(r.neto_cop) : ""],
         ] as [string, string][])
       : []),

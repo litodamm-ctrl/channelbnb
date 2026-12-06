@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { datosDe, useConsulta, useSesion } from "../lib/sesion";
 import { mensajeError, supabase } from "../lib/supabase";
-import { descargarCSV, dinero, fecha, finMes, hoyISO, inicioMes, nombreMes, pesos } from "../lib/formato";
+import { descargarCSV, dinero, fecha, finMes, hoyISO, inicioMes, nombreMes, pesos, tasa } from "../lib/formato";
 import type { Movimiento, Reserva } from "../lib/tipos";
 import {
   Aviso,
@@ -182,7 +182,7 @@ export default function Movimientos() {
       </Seccion>
 
       <Modal
-        titulo={nuevo ? `Registrar ${NOMBRE_TIPO[nuevo].toLowerCase()}` : ""}
+        titulo={nuevo === "cobro" ? "Liquidar pago de plataforma" : nuevo ? `Registrar ${NOMBRE_TIPO[nuevo].toLowerCase()}` : ""}
         abierto={nuevo !== null}
         onCerrar={() => setNuevo(null)}
         ancho={nuevo === "cobro" ? "max-w-3xl" : "max-w-lg"}
@@ -438,14 +438,18 @@ function FormDocumento({ m, onListo }: { m: Movimiento; onListo: () => void }) {
   );
 }
 
-// Cobro de plataforma: lo que llegó al banco contra las reservas que paga.
-// La diferencia entre lo recibido y la cuenta por cobrar en pesos va a diferencia en cambio.
+// Liquidación de un pago de plataforma, el día que llega la transferencia.
+// Reservas en dólares: el operador escribe la TRM que aplicó el banco; ahí se registran el ingreso,
+// la comisión de la plataforma y, como gasto bancario, lo que se descontó. Reservas en pesos ya
+// causadas: el pago cancela su cuenta por cobrar.
 function FormCobro({ onListo }: { onListo: (texto: string) => void }) {
   const { catalogos } = useSesion();
   const cajas = catalogos.cuentasDinero.filter((c) => c.activa);
   const hoy = hoyISO();
+  const desdeLista = sumarDiasISO(catalogos.inicioContabilidad, -30);
   const [f, setF] = useState({
     fecha: hoy,
+    trm: "",
     monto: "",
     cuenta_dinero_id: (cajas.find((c) => c.tipo === "banco") ?? cajas[0])?.id ?? "",
     tercero_id: catalogos.terceros.find((t) => t.canal === "airbnb")?.id ?? "",
@@ -463,15 +467,25 @@ function FormCobro({ onListo }: { onListo: (texto: string) => void }) {
   const { datos: pendientes, cargando, error: errorLista } = useConsulta(async () => {
     let q = supabase
       .from("reservas")
-      .select("id, huesped, propiedad_id, canal, check_in, check_out, total, comision, moneda, neto_cop, codigo_plataforma")
-      .not("asiento_id", "is", null)
-      .is("asiento_reversa_id", null)
+      .select("id, huesped, propiedad_id, canal, check_in, check_out, total, comision, moneda, asiento_id, neto_cop, codigo_plataforma")
+      .eq("estado", "confirmada")
       .is("cobro_movimiento_id", null)
+      .is("asiento_reversa_id", null)
+      .not("propiedad_id", "is", null)
+      .gt("total", 0)
+      .gte("check_in", desdeLista)
+      .lte("check_in", hoy)
       .order("check_in", { ascending: false })
       .limit(500);
     if (tercero?.canal) q = q.eq("canal", tercero.canal);
     return datosDe(await q) as Reserva[];
-  }, [tercero?.canal]);
+  }, [tercero?.canal, desdeLista, hoy]);
+
+  // TRM oficial del día, solo como referencia para detectar un error al escribirla
+  const { datos: trmOficial } = useConsulta(async () => {
+    const r = await supabase.rpc("trm_de", { p_fecha: f.fecha });
+    return (r.data as number | null) ?? null;
+  }, [f.fecha]);
 
   const filtro = buscar.trim().toLowerCase();
   const visibles = (pendientes ?? []).filter(
@@ -482,9 +496,29 @@ function FormCobro({ onListo }: { onListo: (texto: string) => void }) {
       (casa.get(r.propiedad_id ?? "") ?? "").toLowerCase().includes(filtro)
   );
   const seleccion = (pendientes ?? []).filter((r) => elegidas.has(r.id));
-  const esperado = seleccion.reduce((s, r) => s + Number(r.neto_cop ?? 0), 0);
-  const recibido = Number(String(f.monto).replace(/\./g, "").replace(",", "."));
-  const diferencia = Number.isFinite(recibido) && recibido > 0 && seleccion.length > 0 ? Math.round((recibido - esperado) * 100) / 100 : null;
+  const monedas = [...new Set(seleccion.map((r) => r.moneda))];
+  const moneda = monedas.length === 1 ? monedas[0] : null;
+  const enDivisa = moneda !== null && moneda !== "COP";
+  const trm = enDivisa ? leerNumero(f.trm) : 1;
+  const recibido = leerNumero(f.monto);
+
+  // Lo mismo que calcula la base al liquidar: redondeo por reserva
+  let ingreso = 0;
+  let comision = 0;
+  let porCobrar = 0;
+  if (moneda && Number.isFinite(trm) && trm > 0) {
+    for (const r of seleccion) {
+      if (r.asiento_id) porCobrar += Number(r.neto_cop ?? 0);
+      else {
+        const dec = trm === 1 ? 2 : 0;
+        ingreso += redondear(Number(r.total) * trm, dec);
+        comision += redondear(Number(r.comision) * trm, dec);
+      }
+    }
+  }
+  const esperado = ingreso - comision + porCobrar;
+  const calculable = moneda !== null && Number.isFinite(trm) && trm > 0;
+  const diferencia = calculable && Number.isFinite(recibido) && recibido > 0 ? Math.round((esperado - recibido) * 100) / 100 : null;
 
   function alternar(id: string) {
     const n = new Set(elegidas);
@@ -496,29 +530,30 @@ function FormCobro({ onListo }: { onListo: (texto: string) => void }) {
   async function guardar(e: FormEvent) {
     e.preventDefault();
     setError(null);
-    if (!Number.isFinite(recibido) || recibido <= 0) return setError("Escribe el valor que llegó al banco, en pesos.");
-    setGuardando(true);
+    if (!Number.isFinite(recibido) || recibido <= 0) return setError("Escribe lo que llegó al banco, en pesos.");
     if (seleccion.length > 0) {
-      const { error: err } = await supabase.rpc("registrar_cobro_reservas", {
+      if (monedas.length > 1) return setError("Liquida por separado las reservas en pesos y las de dólares.");
+      if (enDivisa && (!Number.isFinite(trm) || trm <= 0)) return setError("Escribe la TRM que aplicó el banco a la transferencia.");
+      setGuardando(true);
+      const { error: err } = await supabase.rpc("liquidar_pago", {
         p_fecha: f.fecha,
-        p_monto: recibido,
         p_cuenta_dinero_id: f.cuenta_dinero_id,
         p_reservas: seleccion.map((r) => r.id),
-        p_descripcion: f.descripcion || null,
+        p_recibido: recibido,
+        p_trm: enDivisa ? trm : null,
         p_tercero_id: f.tercero_id || null,
+        p_descripcion: f.descripcion || null,
       });
       setGuardando(false);
       if (err) return setError(mensajeError(err));
       return onListo(
-        diferencia
-          ? `Cobro registrado con ${diferencia > 0 ? "ganancia" : "pérdida"} en cambio de ${pesos(Math.abs(diferencia))}`
-          : "Cobro registrado"
+        diferencia && diferencia > 0
+          ? `Pago liquidado; ${pesos(diferencia)} quedaron como gasto bancario`
+          : "Pago liquidado"
       );
     }
-    if (!f.descripcion.trim()) {
-      setGuardando(false);
-      return setError("Sin reservas elegidas, escribe una descripción del pago.");
-    }
+    if (!f.descripcion.trim()) return setError("Marca las reservas que incluye el pago, o escribe una descripción.");
+    setGuardando(true);
     const { error: err } = await supabase.rpc("registrar_movimiento", {
       p_tipo: "cobro",
       p_fecha: f.fecha,
@@ -535,18 +570,23 @@ function FormCobro({ onListo }: { onListo: (texto: string) => void }) {
   return (
     <form onSubmit={guardar} className="space-y-3">
       <p className="text-sm text-gris">
-        Úsalo cuando Airbnb, Booking o Vrbo te paguen. Marca las reservas que incluye el pago: se compara lo que llegó al banco con lo que quedó por
-        cobrar en pesos al contabilizarlas, y la diferencia queda como diferencia en cambio.
+        Regístralo el día que llega la transferencia. Marca las reservas que incluye y escribe la TRM que aplicó el banco y lo que llegó en pesos: así
+        quedan el ingreso, la comisión de la plataforma y lo que descontó el banco.
       </p>
       {error && <Aviso tipo="error">{error}</Aviso>}
-      <div className="grid gap-3 sm:grid-cols-4">
-        <Campo etiqueta="Fecha del pago">
-          <input className="campo" type="date" value={f.fecha} max={hoy} onChange={cambiar("fecha")} required />
+      <div className="grid gap-3 sm:grid-cols-3">
+        <Campo etiqueta="Llegó el">
+          <input
+            className="campo"
+            type="date"
+            value={f.fecha}
+            min={catalogos.inicioContabilidad}
+            max={hoy}
+            onChange={cambiar("fecha")}
+            required
+          />
         </Campo>
-        <Campo etiqueta="Llegó al banco (COP)">
-          <input className="campo num text-left" inputMode="decimal" placeholder="0" value={f.monto} onChange={cambiar("monto")} required />
-        </Campo>
-        <Campo etiqueta="Entra a">
+        <Campo etiqueta="A la cuenta">
           <select className="campo" value={f.cuenta_dinero_id} onChange={cambiar("cuenta_dinero_id")}>
             {cajas.map((c) => (
               <option key={c.id} value={c.id}>{c.nombre}</option>
@@ -572,7 +612,7 @@ function FormCobro({ onListo }: { onListo: (texto: string) => void }) {
 
       <div className="rounded-md border border-linea">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-linea px-3 py-2">
-          <span className="text-sm font-medium">Reservas que incluye el pago</span>
+          <span className="text-sm font-medium">Reservas que incluye la transferencia</span>
           <input
             className="campo w-56 py-1.5"
             placeholder="Buscar huésped, casa o código"
@@ -585,7 +625,7 @@ function FormCobro({ onListo }: { onListo: (texto: string) => void }) {
         {cargando && !pendientes ? (
           <Cargando />
         ) : visibles.length === 0 ? (
-          <Vacio>No hay reservas contabilizadas pendientes de cobro{tercero ? ` en ${tercero.nombre}` : ""}.</Vacio>
+          <Vacio>No hay reservas por liquidar{tercero ? ` en ${tercero.nombre}` : ""}.</Vacio>
         ) : (
           <div className="max-h-72 overflow-y-auto">
             <table className="tabla">
@@ -596,7 +636,6 @@ function FormCobro({ onListo }: { onListo: (texto: string) => void }) {
                   <th>Casa</th>
                   <th>Llegada</th>
                   <th className="num">Neto</th>
-                  <th className="num">Por cobrar (COP)</th>
                 </tr>
               </thead>
               <tbody>
@@ -614,8 +653,9 @@ function FormCobro({ onListo }: { onListo: (texto: string) => void }) {
                     <td>{r.huesped ?? "Sin nombre"}</td>
                     <td>{casa.get(r.propiedad_id ?? "") ?? ""}</td>
                     <td className="whitespace-nowrap">{fecha(r.check_in)}</td>
-                    <td className="num text-gris">{dinero(Number(r.total) - Number(r.comision), r.moneda)}</td>
-                    <td className="num">{pesos(r.neto_cop)}</td>
+                    <td className="num">
+                      {r.asiento_id ? pesos(r.neto_cop) : dinero(Number(r.total) - Number(r.comision), r.moneda)}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -624,38 +664,79 @@ function FormCobro({ onListo }: { onListo: (texto: string) => void }) {
         )}
       </div>
 
-      {seleccion.length > 0 ? (
-        <div className="grid gap-px overflow-hidden rounded-md border border-linea bg-linea text-sm sm:grid-cols-3">
+      {seleccion.length > 0 && monedas.length > 1 && (
+        <Aviso tipo="error">Marcaste reservas en pesos y en dólares: liquídalas por separado.</Aviso>
+      )}
+
+      <div className="grid gap-3 sm:grid-cols-2">
+        {enDivisa && (
+          <Campo
+            etiqueta={`TRM que aplicó el banco (${moneda} a COP)`}
+            ayuda={trmOficial ? `Referencia: la TRM oficial de ese día fue ${tasa(trmOficial)}.` : undefined}
+          >
+            <input className="campo num text-left" inputMode="decimal" placeholder="0,00" value={f.trm} onChange={cambiar("trm")} required />
+          </Campo>
+        )}
+        <Campo etiqueta="Llegó al banco (COP)">
+          <input className="campo num text-left" inputMode="decimal" placeholder="0" value={f.monto} onChange={cambiar("monto")} required />
+        </Campo>
+      </div>
+
+      {seleccion.length > 0 && monedas.length === 1 ? (
+        <div className="grid gap-px overflow-hidden rounded-md border border-linea bg-linea text-sm sm:grid-cols-4">
           <div className="bg-white px-3 py-2">
-            <span className="block text-gris">{seleccion.length === 1 ? "1 reserva" : `${seleccion.length} reservas`}, por cobrar</span>
-            <span className="num font-semibold">{pesos(esperado)}</span>
+            <span className="block text-gris">{porCobrar ? "Por cobrar" : "Ingreso"}</span>
+            <span className="num font-semibold">{calculable ? pesos(ingreso + porCobrar) : "Falta la TRM"}</span>
           </div>
           <div className="bg-white px-3 py-2">
-            <span className="block text-gris">Llegó al banco</span>
-            <span className="num font-semibold">{Number.isFinite(recibido) && recibido > 0 ? pesos(recibido) : "Escribe el valor"}</span>
+            <span className="block text-gris">Comisión de la plataforma</span>
+            <span className="num font-semibold">{calculable ? pesos(comision) : "Falta la TRM"}</span>
           </div>
           <div className="bg-white px-3 py-2">
-            <span className="block text-gris">Diferencia en cambio</span>
+            <span className="block text-gris">Debía llegar</span>
+            <span className="num font-semibold">{calculable ? pesos(esperado) : "Falta la TRM"}</span>
+          </div>
+          <div className="bg-white px-3 py-2">
+            <span className="block text-gris">{diferencia !== null && diferencia < 0 ? "Llegó de más" : "Descontó el banco"}</span>
             {diferencia === null ? (
               <span className="text-gris">Sin calcular</span>
             ) : (
-              <span className={`num font-semibold ${diferencia > 0 ? "text-entrada" : diferencia < 0 ? "text-salida" : ""}`}>
-                {diferencia === 0 ? pesos(0) : `${diferencia > 0 ? "Ganancia" : "Pérdida"} ${pesos(Math.abs(diferencia))}`}
+              <span className={`num font-semibold ${diferencia > 0 ? "text-salida" : diferencia < 0 ? "text-entrada" : ""}`}>
+                {pesos(Math.abs(diferencia))}
               </span>
             )}
           </div>
         </div>
-      ) : (
-        <Campo etiqueta="Descripción" ayuda="Sin reservas marcadas, el pago abona la cuenta por cobrar de la plataforma sin calcular diferencia en cambio.">
-          <input className="campo" value={f.descripcion} onChange={cambiar("descripcion")} placeholder="Pago Airbnb semana 48" />
+      ) : seleccion.length === 0 ? (
+        <Campo etiqueta="Descripción" ayuda="Sin reservas marcadas, el pago abona la cuenta por cobrar de la plataforma.">
+          <input className="campo" value={f.descripcion} onChange={cambiar("descripcion")} placeholder="Pago Booking semana 48" />
         </Campo>
-      )}
+      ) : null}
 
       <div className="flex justify-end pt-1">
         <button className="btn btn-primario" disabled={guardando}>
-          {guardando ? "Registrando…" : "Registrar cobro"}
+          {guardando ? "Liquidando…" : seleccion.length > 0 ? "Liquidar pago" : "Registrar cobro"}
         </button>
       </div>
     </form>
   );
+}
+
+function leerNumero(texto: string): number {
+  const t = String(texto).trim();
+  if (!t) return NaN;
+  // "3.523,12" o "3523.12" o "1.250.000"
+  const normal = t.includes(",") ? t.replace(/\./g, "").replace(",", ".") : /^\d{1,3}(\.\d{3})+$/.test(t) ? t.replace(/\./g, "") : t;
+  return Number(normal);
+}
+
+function redondear(n: number, decimales: number) {
+  const f = 10 ** decimales;
+  return Math.round(n * f) / f;
+}
+
+function sumarDiasISO(iso: string, dias: number) {
+  const [y, m, d] = iso.split("-").map(Number);
+  const x = new Date(y, m - 1, d + dias);
+  return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`;
 }

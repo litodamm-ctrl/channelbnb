@@ -43,6 +43,7 @@ export default function Tablero() {
         .from("reservas")
         .select("id", { count: "exact", head: true })
         .eq("estado", "confirmada")
+        .eq("moneda", "COP")
         .is("asiento_id", null)
         .lte("check_in", hoy)
         .gte("check_in", catalogos.inicioContabilidad)
@@ -56,6 +57,17 @@ export default function Tablero() {
       supabase.rpc("agenda_pagos"),
     ]);
     const sinPropiedad = await supabase.from("reservas").select("id", { count: "exact", head: true }).is("propiedad_id", null);
+    // Reservas en dólares que ya llegaron y esperan que se liquide su pago
+    const porLiquidar = await supabase
+      .from("reservas")
+      .select("id", { count: "exact", head: true })
+      .eq("estado", "confirmada")
+      .neq("moneda", "COP")
+      .is("asiento_id", null)
+      .is("cobro_movimiento_id", null)
+      .lte("check_in", hoy)
+      .gte("check_in", catalogos.inicioContabilidad)
+      .gt("total", 0);
     return {
       saldos: datosDe(saldos) as SaldoDinero[],
       resultados: datosDe(resultados) as SaldoCuenta[],
@@ -64,6 +76,7 @@ export default function Tablero() {
       porContabilizar: pendientes.count ?? 0,
       sinSoporte: soporte.count ?? 0,
       sinPropiedad: sinPropiedad.count ?? 0,
+      porLiquidar: porLiquidar.count ?? 0,
       pagos: (datosDe(agenda) as Compromiso[]).filter((c) => !c.cancelado && Number(c.pendiente) > 0),
     };
   }, [hoy, catalogos.inicioContabilidad]);
@@ -108,7 +121,7 @@ export default function Tablero() {
             />
           </div>
 
-          {(vencidos.length > 0 || datos.porContabilizar > 0 || datos.sinSoporte > 0 || datos.sinPropiedad > 0) && (
+          {(vencidos.length > 0 || datos.porContabilizar > 0 || datos.porLiquidar > 0 || datos.sinSoporte > 0 || datos.sinPropiedad > 0) && (
             <div className="space-y-2">
               {vencidos.length > 0 && (
                 <Aviso tipo="error">
@@ -121,6 +134,14 @@ export default function Tablero() {
                 <Aviso tipo="alerta">
                   Hay {datos.porContabilizar} reservas que ya llegaron y no se han contabilizado.{" "}
                   <Link to="/reservas" className="font-semibold underline">Contabilizarlas</Link>
+                </Aviso>
+              )}
+              {datos.porLiquidar > 0 && (
+                <Aviso tipo="info">
+                  {datos.porLiquidar === 1
+                    ? "1 reserva en dólares ya llegó y espera que se liquide su pago."
+                    : `${datos.porLiquidar} reservas en dólares ya llegaron y esperan que se liquide su pago.`}{" "}
+                  <Link to="/movimientos" className="font-semibold underline">Liquidar cuando llegue la transferencia</Link>
                 </Aviso>
               )}
               {datos.sinPropiedad > 0 && (
