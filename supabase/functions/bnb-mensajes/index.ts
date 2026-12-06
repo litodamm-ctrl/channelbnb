@@ -10,6 +10,7 @@
 //   { "accion": "resenas_sincronizar" }
 //   { "accion": "resena_sugerir", "resena_id" }
 //   { "accion": "resena_responder", "resena_id", "texto" }
+//   { "accion": "guias_importar" }                     -> llena los campos vacíos de las guías con los datos de Hospitable
 // Con el encabezado x-cron-secreto (tarea de supabase/migrations/20261206000200_bnb_tareas_programadas.sql):
 //   { "accion": "cron" } -> mensajes nuevos, borradores automáticos y mensajes automáticos si están activos
 //
@@ -490,6 +491,22 @@ async function responderResena(sql: Sql, token: string, resenaId: string, texto:
   return { respondida: true };
 }
 
+// ---------- Guías de las casas ----------
+
+// Hospitable guarda (y envía a Airbnb) dirección, horarios, wifi, acceso, manual, reglas y barrio.
+// bnb.guia_desde_hospitable solo llena los campos vacíos: no pisa lo que el equipo editó.
+async function importarGuias(sql: Sql, token: string) {
+  const casas = await sql`select id, nombre, hospitable_property_id from bnb.propiedades where hospitable_property_id is not null`;
+  let guias = 0;
+  for (const c of casas) {
+    const r = await hospitable(token, "GET", `/properties/${c.hospitable_property_id}`, [["include", "details"]]);
+    if (!r.ok || !r.datos?.data) throw new Error(`Hospitable respondió ${r.status} con ${c.nombre}: ${JSON.stringify(r.datos).slice(0, 200)}`);
+    await sql`select bnb.guia_desde_hospitable(${c.id}, ${sql.json(r.datos.data)})`;
+    guias++;
+  }
+  return { guias };
+}
+
 // ---------- Servidor ----------
 
 Deno.serve(async (req) => {
@@ -599,6 +616,8 @@ Deno.serve(async (req) => {
         return respuesta(await sincronizarResenas(sql, await tokenHospitable(sql)));
       case "resena_sugerir":
         return respuesta(await sugerirResena(sql, String(cuerpo.resena_id ?? "")));
+      case "guias_importar":
+        return respuesta(await importarGuias(sql, await tokenHospitable(sql)));
       case "resena_responder":
         return respuesta(await responderResena(sql, await tokenHospitable(sql), String(cuerpo.resena_id ?? ""), cuerpo.texto));
       default:

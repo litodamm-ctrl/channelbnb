@@ -61,6 +61,7 @@ function Guias() {
   const [casa, setCasa] = useState(casas[0]?.id ?? "");
   const [f, setF] = useState<Partial<Guia>>({});
   const [guardando, setGuardando] = useState(false);
+  const [importando, setImportando] = useState(false);
 
   const { datos, cargando, recargar } = useConsulta(async () => {
     const r = await supabase.from("guias").select("*");
@@ -84,51 +85,75 @@ function Guias() {
     recargar();
   }
 
+  async function importar() {
+    setImportando(true);
+    try {
+      const r = await invocarMensajes<{ guias: number }>({ accion: "guias_importar" });
+      avisar(`Guías actualizadas desde Hospitable: ${r.guias} casas`);
+      recargar();
+    } catch (e) {
+      avisar(mensajeError(e), "error");
+    } finally {
+      setImportando(false);
+    }
+  }
+
   if (!casas.length) return <Vacio>No hay casas activas.</Vacio>;
   const llenas = new Set((datos ?? []).filter((g) => g.direccion || g.acceso || g.wifi_red).map((g) => g.propiedad_id));
 
   return (
-    <div className="grid gap-6 lg:grid-cols-[14rem_1fr]">
-      <nav className="flex flex-wrap gap-1 lg:flex-col" aria-label="Casas">
-        {casas.map((c) => (
-          <button
-            key={c.id}
-            onClick={() => setCasa(c.id)}
-            className={`flex items-center justify-between rounded-md px-3 py-2 text-left text-sm ${
-              casa === c.id ? "bg-puerta font-semibold text-white" : "hover:bg-white"
-            }`}
-          >
-            {c.nombre}
-            {!llenas.has(c.id) && <span className={`ml-2 text-xs ${casa === c.id ? "text-white/70" : "text-gris"}`}>sin guía</span>}
-          </button>
-        ))}
-      </nav>
-      <Seccion titulo={casas.find((c) => c.id === casa)?.nombre ?? ""}>
-        {cargando && !datos ? (
-          <Cargando />
-        ) : (
-          <form onSubmit={guardar} className="grid gap-3 p-4 sm:grid-cols-2">
-            {CAMPOS_GUIA.map((c) => (
-              <Campo key={c.k} etiqueta={c.etiqueta} ayuda={c.ayuda} className={c.largo ? "sm:col-span-2" : ""}>
-                {c.largo ? (
-                  <textarea
-                    className="campo min-h-20"
-                    value={(f[c.k] as string) ?? ""}
-                    onChange={(e) => setF({ ...f, [c.k]: e.target.value })}
-                  />
-                ) : (
-                  <input className="campo" value={(f[c.k] as string) ?? ""} onChange={(e) => setF({ ...f, [c.k]: e.target.value })} />
-                )}
-              </Campo>
-            ))}
-            <div className="flex justify-end sm:col-span-2">
-              <button className="btn btn-primario" disabled={guardando}>
-                {guardando ? "Guardando…" : "Guardar guía"}
-              </button>
-            </div>
-          </form>
-        )}
-      </Seccion>
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-linea bg-white px-4 py-3 text-sm">
+        <p className="max-w-2xl text-gris">
+          Las guías se copian de Hospitable, que es lo mismo que ve el huésped en Airbnb. Traerlas de nuevo solo llena los campos vacíos: lo que
+          edites aquí no se pierde.
+        </p>
+        <button className="btn btn-secundario py-1.5 text-sm" onClick={importar} disabled={importando}>
+          {importando ? "Trayendo…" : "Traer de Hospitable"}
+        </button>
+      </div>
+      <div className="grid gap-6 lg:grid-cols-[14rem_1fr]">
+        <nav className="flex flex-wrap gap-1 lg:flex-col" aria-label="Casas">
+          {casas.map((c) => (
+            <button
+              key={c.id}
+              onClick={() => setCasa(c.id)}
+              className={`flex items-center justify-between rounded-md px-3 py-2 text-left text-sm ${
+                casa === c.id ? "bg-puerta font-semibold text-white" : "hover:bg-white"
+              }`}
+            >
+              {c.nombre}
+              {!llenas.has(c.id) && <span className={`ml-2 text-xs ${casa === c.id ? "text-white/70" : "text-gris"}`}>sin guía</span>}
+            </button>
+          ))}
+        </nav>
+        <Seccion titulo={casas.find((c) => c.id === casa)?.nombre ?? ""}>
+          {cargando && !datos ? (
+            <Cargando />
+          ) : (
+            <form onSubmit={guardar} className="grid gap-3 p-4 sm:grid-cols-2">
+              {CAMPOS_GUIA.map((c) => (
+                <Campo key={c.k} etiqueta={c.etiqueta} ayuda={c.ayuda} className={c.largo ? "sm:col-span-2" : ""}>
+                  {c.largo ? (
+                    <textarea
+                      className="campo min-h-20"
+                      value={(f[c.k] as string) ?? ""}
+                      onChange={(e) => setF({ ...f, [c.k]: e.target.value })}
+                    />
+                  ) : (
+                    <input className="campo" value={(f[c.k] as string) ?? ""} onChange={(e) => setF({ ...f, [c.k]: e.target.value })} />
+                  )}
+                </Campo>
+              ))}
+              <div className="flex justify-end sm:col-span-2">
+                <button className="btn btn-primario" disabled={guardando}>
+                  {guardando ? "Guardando…" : "Guardar guía"}
+                </button>
+              </div>
+            </form>
+          )}
+        </Seccion>
+      </div>
     </div>
   );
 }
