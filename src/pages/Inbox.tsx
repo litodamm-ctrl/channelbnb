@@ -130,7 +130,7 @@ export default function Inbox() {
               aria-label="Buscar conversación"
             />
             <p className="text-xs text-gris">
-              {ultimaSync ? `Actualizado a las ${hora.format(ultimaSync)}. Se actualiza solo cada minuto.` : "Buscando mensajes nuevos…"}
+              {ultimaSync ? `Se actualiza cada minuto. Última vez: ${hora.format(ultimaSync)}` : "Buscando mensajes nuevos…"}
             </p>
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto">
@@ -241,8 +241,8 @@ function Hilo({ c, onVolver, onCambio }: { c: Conversacion; onVolver: () => void
     if (!p) return;
     const { data, error: err } = await supabase.rpc("redactar", { p_texto: p.cuerpo, p_reserva_id: c.reserva_id });
     if (err) return avisar(mensajeError(err), "error");
+    // Si el texto viene del borrador del agente, sigue contando como respuesta de la IA
     setTexto((t) => (t.trim() ? `${t.trim()}\n\n${data}` : String(data)));
-    setDeBorrador(null);
   }
 
   async function sugerir() {
@@ -353,7 +353,7 @@ function Hilo({ c, onVolver, onCambio }: { c: Conversacion; onVolver: () => void
           {borrador && deBorrador !== borrador.id && (
             <div className="rounded-md border border-[#c9d6e6] bg-[#eef3f9] p-3 text-sm">
               <p className="mb-1 text-xs font-semibold text-puerta">Borrador del agente{borrador.modelo ? ` (${borrador.modelo})` : ""}</p>
-              <p className="whitespace-pre-wrap text-tinta">{borrador.texto}</p>
+              <p className="max-h-28 overflow-y-auto whitespace-pre-wrap text-tinta">{borrador.texto}</p>
               <div className="mt-2 flex gap-3">
                 <button
                   type="button"

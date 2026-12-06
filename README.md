@@ -89,9 +89,20 @@ Una vez contabilizada, una reserva conserva monto, comisión, moneda, fecha de l
 
 ## Inbox y experiencia del huésped
 
-- **Inbox.** Muestra las conversaciones de las reservas activas y de las que salieron en los últimos 30 días. Los mensajes se traen de Hospitable al abrir el inbox y cada minuto mientras esté abierto: solo se piden las conversaciones cuyo último mensaje cambió. Las respuestas se envían por Hospitable, que limita a 2 mensajes por minuto por reserva.
+- **Inbox.** Muestra las conversaciones de las reservas activas y de las que salieron en los últimos 30 días. Los mensajes se traen de Hospitable al abrir el inbox y cada minuto mientras esté abierto, y cada 5 minutos desde el servidor si la tarea programada está activa (ver abajo). Solo se piden las conversaciones cuyo último mensaje cambió. Las respuestas se envían por Hospitable, que limita a 2 mensajes por minuto por reserva.
 - **Agente de IA.** Usa la clave de OpenAI de la empresa, guardada en `bnb.integraciones` (solo la lee el servidor). Redacta con la conversación, la reserva, la guía de la casa, las respuestas guardadas y las instrucciones de Configuración → Agente IA. **Nunca envía:** deja un borrador que una persona revisa, edita y envía. Si "Dejar un borrador listo" está activo, el borrador se genera solo cuando un huésped escribe y el inbox está abierto.
 - **Guía de cada casa** (`bnb.guias`): dirección, acceso, wifi, horarios, reglas, recomendaciones y notas internas para el agente. El agente solo comparte el acceso si la llegada es en 2 días o menos.
 - **Respuestas guardadas** (`bnb.plantillas`): se insertan desde el inbox con variables como `{huesped}`, `{casa}`, `{llegada}`, `{wifi_clave}`.
-- **Mensajes automáticos** (`bnb.automatizaciones`): se configuran y se ven en vista previa, pero **están apagados**: mientras se use Hospitable, los envía Hospitable. Se encienden al migrar a Beds24, con una tarea programada que llame a `bnb-mensajes` con la acción `cron` y el encabezado `x-cron-secreto` (secreto guardado en `bnb.integraciones`, clave `cron_mensajes`). Esa tarea todavía no existe.
+- **Mensajes automáticos** (`bnb.automatizaciones`): se configuran y se ven en vista previa, pero **están apagados**: mientras se use Hospitable, los envía Hospitable. Se encienden al migrar a Beds24 (parámetro `mensajes_automaticos.activos`); los envía la tarea programada.
 - **Reseñas** (`bnb.resenas`): se traen de Hospitable con un botón, el agente propone una respuesta y se publica por Hospitable. La ruta de la API para responder reseñas está por confirmar con la primera respuesta real.
+
+## Tareas programadas
+
+`supabase/migrations/20261206000200_bnb_tareas_programadas.sql` deja corriendo en el servidor:
+
+- **Cada 5 minutos:** mensajes nuevos de Hospitable, borradores del agente y, si se encienden, mensajes automáticos. Las reseñas se traen una vez por hora.
+- **Cada hora (minuto 17):** casas y reservas desde Hospitable.
+
+Usa pg_cron y pg_net. Las funciones reconocen la llamada por el encabezado `x-cron-secreto`, generado al correr la migración y guardado en `bnb.integraciones` (clave `cron_mensajes`); no queda escrito en las tareas.
+
+**Para activarla:** Supabase → SQL Editor → pegar el archivo completo → Run. Para detenerla: `select cron.unschedule('bnb-mensajes'); select cron.unschedule('bnb-reservas');`. Para ver cómo van: `select * from cron.job_run_details order by start_time desc limit 20;` y `select * from net._http_response order by created desc limit 20;`.

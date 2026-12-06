@@ -10,7 +10,7 @@
 //   { "accion": "resenas_sincronizar" }
 //   { "accion": "resena_sugerir", "resena_id" }
 //   { "accion": "resena_responder", "resena_id", "texto" }
-// Con el encabezado x-cron-secreto (si se programa una tarea; hoy no hay ninguna):
+// Con el encabezado x-cron-secreto (tarea de supabase/migrations/20261206000200_bnb_tareas_programadas.sql):
 //   { "accion": "cron" } -> mensajes nuevos, borradores automáticos y mensajes automáticos si están activos
 //
 // La clave de OpenAI y el token de Hospitable viven en bnb.integraciones, que solo lee el servidor.
