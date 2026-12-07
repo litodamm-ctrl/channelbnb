@@ -4,7 +4,7 @@ import { useState, type FormEvent } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { datosDe, useConsulta, useSesion } from "../lib/sesion";
 import { invocarBeds24, invocarHospitable, mensajeError, supabase } from "../lib/supabase";
-import { NOMBRE_ESTADO, dinero, fecha, finMes, hoyISO, nombreCanal, nombreMes, pesos, sumarDias, tasa } from "../lib/formato";
+import { NOMBRE_ESTADO, deISO, dinero, fecha, finMes, hoyISO, nombreCanal, nombreMes, pesos, sumarDias, tasa } from "../lib/formato";
 import type { Reserva } from "../lib/tipos";
 import { Aviso, Campo, Cargando, Modal, Seccion, Vacio, useAvisar } from "./ui";
 
@@ -92,13 +92,23 @@ export function AvisoSinFuente() {
 }
 
 // Lista de las reservas del mes, con su estado contable
-export function ListaReservas({ mes, version, propiedadId }: { mes: string; version: number; propiedadId?: string }) {
+export function ListaReservas({
+  mes,
+  version,
+  propiedadId,
+  onCambio,
+}: {
+  mes: string;
+  version: number;
+  propiedadId?: string;
+  onCambio?: () => void;
+}) {
   const { catalogos } = useSesion();
   const [detalle, setDetalle] = useState<Reserva | null>(null);
   const fin = finMes(mes);
   const nombreCasa = new Map(catalogos.propiedades.map((p) => [p.id, p.nombre]));
 
-  const { datos, cargando, error } = useConsulta(async () => {
+  const { datos, cargando, error, recargar } = useConsulta(async () => {
     let q = supabase.from("reservas").select("*").lte("check_in", fin).gt("check_out", mes).order("check_in");
     if (propiedadId) q = q.eq("propiedad_id", propiedadId);
     return datosDe(await q) as Reserva[];
@@ -149,39 +159,103 @@ export function ListaReservas({ mes, version, propiedadId }: { mes: string; vers
           </table>
         </div>
       )}
-      <ModalReserva r={detalle} onCerrar={() => setDetalle(null)} />
+      <ModalReserva
+        r={detalle}
+        onCerrar={() => setDetalle(null)}
+        onCambio={() => {
+          recargar();
+          onCambio?.();
+        }}
+      />
     </Seccion>
   );
 }
 
-// Detalle de una reserva con accesos al inbox y al calendario de la casa
-export function ModalReserva({ r, onCerrar }: { r: Reserva | null; onCerrar: () => void }) {
-  const { catalogos } = useSesion();
+// Detalle de una reserva con accesos al inbox y al calendario de la casa.
+// Las registradas a mano (sin plataforma y sin contabilizar) se pueden editar o eliminar.
+export function ModalReserva({ r, onCerrar, onCambio }: { r: Reserva | null; onCerrar: () => void; onCambio?: () => void }) {
+  const { catalogos, puede } = useSesion();
+  const avisar = useAvisar();
   const { pathname } = useLocation();
+  const [modo, setModo] = useState<"ver" | "editar" | "eliminar">("ver");
+  const [ocupado, setOcupado] = useState(false);
   const casa = r?.propiedad_id ? catalogos.propiedades.find((p) => p.id === r.propiedad_id)?.nombre : null;
+  const manual = Boolean(r && !r.hospitable_id && !r.beds24_id && !r.asiento_id);
+  const editable = manual && puede("admin");
+
+  function cerrar() {
+    setModo("ver");
+    onCerrar();
+  }
+
+  async function eliminar() {
+    if (!r) return;
+    setOcupado(true);
+    const { error } = await supabase.from("reservas").delete().eq("id", r.id);
+    setOcupado(false);
+    if (error) return avisar(mensajeError(error), "error");
+    avisar(r.estado === "bloqueo" ? "Bloqueo eliminado" : "Reserva eliminada");
+    onCambio?.();
+    cerrar();
+  }
+
   return (
-    <Modal titulo="Reserva" abierto={r !== null} onCerrar={onCerrar}>
-      {r && (
+    <Modal titulo={modo === "editar" ? "Editar reserva" : "Reserva"} abierto={r !== null} onCerrar={cerrar}>
+      {r && modo === "editar" ? (
+        <FormReservaManual
+          reserva={r}
+          onListo={() => {
+            onCambio?.();
+            cerrar();
+          }}
+        />
+      ) : r ? (
         <>
           <DetalleReserva r={r} casa={casa ?? "Sin casa asignada"} />
-          {r.estado !== "bloqueo" && (
-            <p className="mt-4 flex flex-wrap gap-4 border-t border-linea pt-3 text-sm">
-              <Link className="font-medium text-puerta hover:underline" to={`/inbox?reserva=${r.id}`} onClick={onCerrar}>
-                Abrir la conversación
-              </Link>
+          {modo === "eliminar" ? (
+            <div className="mt-4 rounded-md border border-salida/30 bg-[#fbeeee] p-3 text-sm">
+              <p className="font-medium">
+                ¿Eliminar {r.estado === "bloqueo" ? "este bloqueo" : `la reserva de ${r.huesped ?? "este huésped"}`}? Las noches quedan libres en Propertia.
+              </p>
+              <div className="mt-2 flex gap-3">
+                <button className="btn btn-secundario py-1 text-sm text-salida" onClick={eliminar} disabled={ocupado}>
+                  {ocupado ? "Eliminando…" : "Sí, eliminar"}
+                </button>
+                <button className="text-sm font-medium text-gris hover:text-tinta" onClick={() => setModo("ver")}>
+                  No, dejarla
+                </button>
+              </div>
+            </div>
+          ) : (
+            <p className="mt-4 flex flex-wrap gap-x-4 gap-y-2 border-t border-linea pt-3 text-sm">
+              {r.estado !== "bloqueo" && (
+                <Link className="font-medium text-puerta hover:underline" to={`/inbox?reserva=${r.id}`} onClick={cerrar}>
+                  Abrir la conversación
+                </Link>
+              )}
               {r.propiedad_id && pathname !== `/calendario/${r.propiedad_id}` && (
                 <Link
                   className="font-medium text-puerta hover:underline"
                   to={`/calendario/${r.propiedad_id}?mes=${r.check_in.slice(0, 7)}-01`}
-                  onClick={onCerrar}
+                  onClick={cerrar}
                 >
                   Ver el calendario de {casa}
                 </Link>
               )}
+              {editable && (
+                <>
+                  <button className="font-medium text-puerta hover:underline" onClick={() => setModo("editar")}>
+                    Editar
+                  </button>
+                  <button className="font-medium text-gris hover:text-salida" onClick={() => setModo("eliminar")}>
+                    Eliminar
+                  </button>
+                </>
+              )}
             </p>
           )}
         </>
-      )}
+      ) : null}
     </Modal>
   );
 }
@@ -241,55 +315,121 @@ export function DetalleReserva({ r, casa }: { r: Reserva; casa: string }) {
   );
 }
 
-export function FormReservaManual({ onListo }: { onListo: () => void }) {
+// Lee montos escritos a la colombiana o a la gringa: "1.250.000", "1.250.000,50", "1250000.5"
+export function leerMonto(texto: string): number {
+  const t = String(texto ?? "").trim().replace(/\s|\$|COP|USD/gi, "");
+  if (!t) return 0;
+  const normal = t.includes(",") ? t.replace(/\./g, "").replace(",", ".") : /^\d{1,3}(\.\d{3})+$/.test(t) ? t.replace(/\./g, "") : t;
+  return Number(normal);
+}
+
+const ESTADOS_OCUPAN = ["confirmada", "nueva", "solicitud", "bloqueo"];
+
+// Registrar o editar una reserva hecha fuera de las plataformas (directa, de otro canal o un bloqueo).
+// Desde el calendario de una casa llega con la casa y las fechas puestas.
+export function FormReservaManual({
+  onListo,
+  inicial,
+  reserva,
+}: {
+  onListo: () => void;
+  inicial?: { propiedad_id?: string; check_in?: string; check_out?: string };
+  reserva?: Reserva;
+}) {
   const { catalogos } = useSesion();
   const avisar = useAvisar();
   const hoy = hoyISO();
   const [f, setF] = useState({
-    propiedad_id: "",
-    huesped: "",
-    canal: "directo",
-    estado: "confirmada",
-    check_in: hoy,
-    check_out: sumarDias(hoy, 1),
-    total: "",
-    comision: "0",
-    telefono: "",
-    notas: "",
+    propiedad_id: reserva?.propiedad_id ?? inicial?.propiedad_id ?? "",
+    huesped: reserva?.huesped ?? "",
+    canal: reserva?.canal ?? "directo",
+    estado: reserva?.estado ?? "confirmada",
+    check_in: reserva?.check_in ?? inicial?.check_in ?? hoy,
+    check_out: reserva?.check_out ?? inicial?.check_out ?? sumarDias(inicial?.check_in ?? hoy, 1),
+    adultos: reserva?.adultos != null ? String(reserva.adultos) : "",
+    ninos: reserva?.ninos != null ? String(reserva.ninos) : "",
+    moneda: reserva?.moneda ?? "USD",
+    total: reserva ? String(reserva.total) : "",
+    comision: reserva ? String(reserva.comision) : "0",
+    telefono: reserva?.telefono ?? "",
+    email: reserva?.email ?? "",
+    notas: reserva?.notas ?? "",
   });
   const [error, setError] = useState<string | null>(null);
   const [guardando, setGuardando] = useState(false);
   const cambiar = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
+  const bloqueo = f.estado === "bloqueo";
+  const noches = f.check_out > f.check_in ? Math.round((deISO(f.check_out).getTime() - deISO(f.check_in).getTime()) / 86_400_000) : 0;
+  const casa = catalogos.propiedades.find((p) => p.id === f.propiedad_id);
+
+  // Lo que dice el calendario de esas noches: reservas que se cruzan y si siguen a la venta en las plataformas
+  const revision = useConsulta(async () => {
+    if (!f.propiedad_id || !(f.check_out > f.check_in)) return null;
+    let q = supabase
+      .from("reservas")
+      .select("id, huesped, check_in, check_out, estado")
+      .eq("propiedad_id", f.propiedad_id)
+      .in("estado", ESTADOS_OCUPAN)
+      .lt("check_in", f.check_out)
+      .gt("check_out", f.check_in);
+    if (reserva) q = q.neq("id", reserva.id);
+    const [cruces, tarifas] = await Promise.all([
+      q,
+      supabase
+        .from("tarifas")
+        .select("fecha, disponible")
+        .eq("propiedad_id", f.propiedad_id)
+        .gte("fecha", f.check_in)
+        .lt("fecha", f.check_out),
+    ]);
+    const t = (datosDe(tarifas) as { fecha: string; disponible: boolean }[]) ?? [];
+    return {
+      cruces: datosDe(cruces) as Pick<Reserva, "id" | "huesped" | "check_in" | "check_out" | "estado">[],
+      aLaVenta: t.filter((x) => x.disponible).length,
+      conDato: t.length,
+    };
+  }, [f.propiedad_id, f.check_in, f.check_out, reserva?.id]);
+
+  const cruces = revision.datos?.cruces ?? [];
 
   async function guardar(e: FormEvent) {
     e.preventDefault();
     setError(null);
     if (!f.propiedad_id) return setError("Elige la casa.");
     if (f.check_out <= f.check_in) return setError("La salida debe ser después de la llegada.");
+    if (cruces.length) return setError("Esas noches ya están ocupadas en esta casa. Cambia las fechas.");
+    const total = bloqueo ? 0 : leerMonto(f.total);
+    const comision = bloqueo ? 0 : leerMonto(f.comision);
+    if (!Number.isFinite(total) || total < 0) return setError("Revisa el total.");
+    if (!Number.isFinite(comision) || comision < 0 || comision > total) return setError("La comisión no puede ser mayor que el total.");
     setGuardando(true);
-    const { error: err } = await supabase.from("reservas").insert({
+    const fila = {
       propiedad_id: f.propiedad_id,
       huesped: f.huesped.trim() || null,
-      canal: f.canal,
+      canal: bloqueo ? "manual" : f.canal,
       estado: f.estado,
       check_in: f.check_in,
       check_out: f.check_out,
-      total: Number(f.total || 0),
-      comision: Number(f.comision || 0),
+      adultos: f.adultos ? Number(f.adultos) : null,
+      ninos: f.ninos ? Number(f.ninos) : null,
+      moneda: f.moneda,
+      total,
+      comision,
       telefono: f.telefono.trim() || null,
+      email: f.email.trim() || null,
       notas: f.notas.trim() || null,
-    });
+    };
+    const { error: err } = reserva
+      ? await supabase.from("reservas").update(fila).eq("id", reserva.id)
+      : await supabase.from("reservas").insert(fila);
     setGuardando(false);
     if (err) return setError(mensajeError(err));
-    avisar("Reserva registrada");
+    avisar(reserva ? "Reserva actualizada" : bloqueo ? "Noches bloqueadas en Propertia" : "Reserva registrada");
     onListo();
   }
 
   return (
     <form onSubmit={guardar} className="space-y-3">
-      <Aviso tipo="alerta">
-        Una reserva registrada aquí no bloquea el calendario de Airbnb ni de Booking. Úsala para reservas que ya bloqueaste allá o para cargar el historial.
-      </Aviso>
       {error && <Aviso tipo="error">{error}</Aviso>}
       <div className="grid gap-3 sm:grid-cols-2">
         <Campo etiqueta="Casa">
@@ -300,46 +440,93 @@ export function FormReservaManual({ onListo }: { onListo: () => void }) {
             ))}
           </select>
         </Campo>
-        <Campo etiqueta="Huésped">
-          <input className="campo" value={f.huesped} onChange={cambiar("huesped")} />
+        <Campo etiqueta="Tipo">
+          <select className="campo" value={f.estado} onChange={cambiar("estado")}>
+            <option value="confirmada">Reserva confirmada</option>
+            <option value="nueva">Reserva por confirmar</option>
+            <option value="bloqueo">Bloqueo (mantenimiento, uso propio)</option>
+          </select>
         </Campo>
         <Campo etiqueta="Llegada">
-          <input className="campo" type="date" value={f.check_in} onChange={cambiar("check_in")} />
+          <input className="campo" type="date" value={f.check_in} onChange={cambiar("check_in")} required />
         </Campo>
-        <Campo etiqueta="Salida">
-          <input className="campo" type="date" value={f.check_out} onChange={cambiar("check_out")} />
-        </Campo>
-        <Campo etiqueta="Canal">
-          <select className="campo" value={f.canal} onChange={cambiar("canal")}>
-            <option value="directo">Directa</option>
-            <option value="airbnb">Airbnb</option>
-            <option value="booking">Booking.com</option>
-            <option value="manual">Otro</option>
-          </select>
-        </Campo>
-        <Campo etiqueta="Estado">
-          <select className="campo" value={f.estado} onChange={cambiar("estado")}>
-            <option value="confirmada">Confirmada</option>
-            <option value="nueva">Nueva</option>
-            <option value="bloqueo">Bloqueo</option>
-          </select>
-        </Campo>
-        <Campo etiqueta="Total (COP)">
-          <input className="campo num text-left" inputMode="decimal" value={f.total} onChange={cambiar("total")} />
-        </Campo>
-        <Campo etiqueta="Comisión de la plataforma (COP)">
-          <input className="campo num text-left" inputMode="decimal" value={f.comision} onChange={cambiar("comision")} />
-        </Campo>
-        <Campo etiqueta="Teléfono" className="sm:col-span-2">
-          <input className="campo" value={f.telefono} onChange={cambiar("telefono")} />
-        </Campo>
-        <Campo etiqueta="Notas" className="sm:col-span-2">
-          <textarea className="campo" rows={2} value={f.notas} onChange={cambiar("notas")} />
+        <Campo etiqueta="Salida" ayuda={noches ? `${noches} ${noches === 1 ? "noche" : "noches"}` : undefined}>
+          <input className="campo" type="date" value={f.check_out} min={sumarDias(f.check_in, 1)} onChange={cambiar("check_out")} required />
         </Campo>
       </div>
-      <div className="flex justify-end pt-2">
-        <button className="btn btn-primario" disabled={guardando}>
-          {guardando ? "Guardando…" : "Registrar reserva"}
+
+      {cruces.length > 0 && (
+        <Aviso tipo="error">
+          Se cruza con{" "}
+          {cruces
+            .map((c) => `${c.estado === "bloqueo" ? "un bloqueo" : c.huesped ?? "una reserva"} (${fecha(c.check_in)} a ${fecha(c.check_out)})`)
+            .join(", ")}
+          .
+        </Aviso>
+      )}
+      {!cruces.length && revision.datos && revision.datos.conDato > 0 && (
+        revision.datos.aLaVenta > 0 ? (
+          <Aviso tipo="alerta">
+            {revision.datos.aLaVenta === revision.datos.conDato ? "Estas noches siguen" : `${revision.datos.aLaVenta} de estas noches siguen`} a la venta en Airbnb y
+            Booking. Registrarla aquí no las bloquea allá: bloquéalas en el{" "}
+            <a href="https://my.hospitable.com/calendar" target="_blank" rel="noreferrer" className="font-semibold underline">
+              calendario de Hospitable
+            </a>{" "}
+            para que nadie más las reserve.
+          </Aviso>
+        ) : (
+          <Aviso tipo="ok">Estas noches ya están cerradas en Hospitable{casa ? ` para ${casa.nombre}` : ""}.</Aviso>
+        )
+      )}
+
+      {!bloqueo && (
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Campo etiqueta="Huésped">
+            <input className="campo" value={f.huesped} onChange={cambiar("huesped")} required={!bloqueo} />
+          </Campo>
+          <Campo etiqueta="Canal">
+            <select className="campo" value={f.canal} onChange={cambiar("canal")}>
+              <option value="directo">Directa</option>
+              <option value="airbnb">Airbnb</option>
+              <option value="booking">Booking.com</option>
+              <option value="vrbo">Vrbo</option>
+              <option value="manual">Otro</option>
+            </select>
+          </Campo>
+          <div className="grid grid-cols-2 gap-3">
+            <Campo etiqueta="Adultos">
+              <input className="campo" type="number" min={0} value={f.adultos} onChange={cambiar("adultos")} />
+            </Campo>
+            <Campo etiqueta="Niños">
+              <input className="campo" type="number" min={0} value={f.ninos} onChange={cambiar("ninos")} />
+            </Campo>
+          </div>
+          <Campo etiqueta="Moneda" ayuda={f.moneda === "COP" ? "Se contabiliza el día de llegada." : "Se registra al liquidar el pago con la TRM del banco."}>
+            <select className="campo" value={f.moneda} onChange={cambiar("moneda")}>
+              <option value="USD">Dólares (USD)</option>
+              <option value="COP">Pesos (COP)</option>
+            </select>
+          </Campo>
+          <Campo etiqueta={`Total (${f.moneda})`}>
+            <input className="campo" inputMode="decimal" placeholder="0" value={f.total} onChange={cambiar("total")} />
+          </Campo>
+          <Campo etiqueta={`Comisión de la plataforma (${f.moneda})`} ayuda="0 si es directa.">
+            <input className="campo" inputMode="decimal" placeholder="0" value={f.comision} onChange={cambiar("comision")} />
+          </Campo>
+          <Campo etiqueta="Teléfono">
+            <input className="campo" type="tel" value={f.telefono} onChange={cambiar("telefono")} />
+          </Campo>
+          <Campo etiqueta="Correo">
+            <input className="campo" type="email" value={f.email} onChange={cambiar("email")} />
+          </Campo>
+        </div>
+      )}
+      <Campo etiqueta="Notas">
+        <textarea className="campo" rows={2} value={f.notas} onChange={cambiar("notas")} />
+      </Campo>
+      <div className="flex justify-end pt-1">
+        <button className="btn btn-primario" disabled={guardando || cruces.length > 0}>
+          {guardando ? "Guardando…" : reserva ? "Guardar cambios" : bloqueo ? "Bloquear noches" : "Registrar reserva"}
         </button>
       </div>
     </form>

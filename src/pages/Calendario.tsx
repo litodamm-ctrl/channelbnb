@@ -91,7 +91,7 @@ export default function Calendario() {
               Ir a hoy
             </button>
           </div>
-          <ListaReservas mes={mes} version={version} />
+          <ListaReservas mes={mes} version={version} onCambio={() => setVersion((v) => v + 1)} />
         </div>
       )}
       {vista === "precios" && <Precios casaInicial={params.get("casa")} />}
@@ -120,7 +120,7 @@ function Ocupacion({ mes, onMes, version }: { mes: string; onMes: (m: string) =>
   const desde = dias[0];
   const hasta = dias[dias.length - 1];
 
-  const { datos, cargando, error } = useConsulta(async () => {
+  const { datos, cargando, error, recargar } = useConsulta(async () => {
     const [r, t] = await Promise.all([
       supabase
         .from("reservas")
@@ -286,7 +286,7 @@ function Ocupacion({ mes, onMes, version }: { mes: string; onMes: (m: string) =>
           </div>
         </div>
       )}
-      <ModalReserva r={abierta} onCerrar={() => setAbierta(null)} />
+      <ModalReserva r={abierta} onCerrar={() => setAbierta(null)} onCambio={recargar} />
     </Seccion>
   );
 }

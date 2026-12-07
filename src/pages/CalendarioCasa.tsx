@@ -1,11 +1,11 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { datosDe, useConsulta, useSesion } from "../lib/sesion";
 import { supabase } from "../lib/supabase";
 import { colorFachada, deISO, dinero, fecha, finMes, hoyISO, inicioMes, nombreCanal, nombreMes, sumarDias } from "../lib/formato";
 import type { Reserva, Tarifa } from "../lib/tipos";
-import { Aviso, Cargando, EncabezadoPagina, Seccion, SelectorMes, Vacio } from "../components/ui";
-import { ListaReservas, ModalReserva } from "../components/Reservas";
+import { Aviso, Cargando, EncabezadoPagina, Modal, Seccion, SelectorMes, Vacio, useAvisar } from "../components/ui";
+import { FormReservaManual, ListaReservas, ModalReserva } from "../components/Reservas";
 import { BarraReserva, mesDeParametro } from "./Calendario";
 
 // Calendario de una sola casa: el mes en semanas, con el precio y la estadía mínima de cada noche libre
@@ -21,10 +21,25 @@ export default function CalendarioCasa() {
   const { id = "" } = useParams();
   const navegar = useNavigate();
   const [params, setParams] = useSearchParams();
-  const { catalogos } = useSesion();
+  const { catalogos, puede } = useSesion();
+  const avisar = useAvisar();
   const hoy = hoyISO();
   const mes = mesDeParametro(params.get("mes"));
   const [abierta, setAbierta] = useState<Reserva | null>(null);
+  const [version, setVersion] = useState(0);
+  const admin = puede("admin");
+  // Registrar tocando el calendario: primero la noche de llegada, después la última noche
+  const [seleccion, setSeleccion] = useState<string | null>(null);
+  const [encima, setEncima] = useState<string | null>(null);
+  const [nueva, setNueva] = useState<{ check_in: string; check_out: string } | null>(null);
+  const recargarTodo = () => setVersion((v) => v + 1);
+
+  useEffect(() => {
+    const tecla = (e: KeyboardEvent) => e.key === "Escape" && setSeleccion(null);
+    window.addEventListener("keydown", tecla);
+    return () => window.removeEventListener("keydown", tecla);
+  }, []);
+  useEffect(() => setSeleccion(null), [id]);
 
   const casas = catalogos.propiedades.filter((p) => p.activa);
   const indice = catalogos.propiedades.findIndex((p) => p.id === id);
@@ -62,7 +77,7 @@ export default function CalendarioCasa() {
         .limit(5),
     ]);
     return { reservas: datosDe(r) as Reserva[], tarifas: datosDe(t) as Tarifa[], proximas: datosDe(prox) as Reserva[] };
-  }, [id, inicioGrid, finGrid]);
+  }, [id, inicioGrid, finGrid, version]);
 
   const tarifaDe = useMemo(() => new Map((datos?.tarifas ?? []).map((t) => [t.fecha, t])), [datos?.tarifas]);
 
@@ -99,6 +114,31 @@ export default function CalendarioCasa() {
     const precioMedio = libres.length ? libres.reduce((s, t) => s + Number(t.precio), 0) / libres.length : null;
     return { nochesMes, ocupadas, llegadas, ingresos: [...ingresos.entries()], libres: libres.length, precioMedio, moneda };
   }, [datos, mes, finDelMes]);
+
+  function tocarDia(d: string) {
+    if (!admin) return;
+    if (ocupadas.has(d)) {
+      if (seleccion) avisar("Esa noche ya está ocupada. Elige noches libres.", "error");
+      return;
+    }
+    if (!seleccion || d < seleccion) {
+      setSeleccion(d);
+      return;
+    }
+    for (let x = seleccion; x <= d; x = sumarDias(x, 1)) {
+      if (ocupadas.has(x)) {
+        avisar(`La noche del ${fecha(x)} ya está ocupada. Elige noches seguidas libres.`, "error");
+        setSeleccion(d);
+        return;
+      }
+    }
+    setNueva({ check_in: seleccion, check_out: sumarDias(d, 1) });
+    setSeleccion(null);
+  }
+
+  // Noches que quedan dentro de la selección mientras se elige la última
+  const finPrevio = seleccion && encima && encima >= seleccion ? encima : seleccion;
+  const enSeleccion = (d: string) => Boolean(seleccion && finPrevio && d >= seleccion && d <= finPrevio);
 
   function cambiarMes(m: string) {
     const p = new URLSearchParams(params);
@@ -139,6 +179,12 @@ export default function CalendarioCasa() {
           </h1>
           {detalles.length > 0 && <p className="mt-1 text-sm text-gris">{detalles.join(", ")}</p>}
         </div>
+        <div className="flex flex-wrap items-end gap-3">
+        {admin && (
+          <button className="btn btn-primario" onClick={() => setNueva({ check_in: hoy, check_out: sumarDias(hoy, 1) })}>
+            Registrar reserva
+          </button>
+        )}
         <label className="flex flex-col gap-1 text-sm">
           <span className="text-xs text-gris">Cambiar de casa</span>
           <select
@@ -151,6 +197,7 @@ export default function CalendarioCasa() {
             ))}
           </select>
         </label>
+        </div>
       </div>
 
       {error && <div className="mb-4"><Aviso tipo="error">{error}</Aviso></div>}
@@ -168,6 +215,16 @@ export default function CalendarioCasa() {
             <Cargando />
           ) : (
             <div className="p-2 sm:p-3">
+              {seleccion && (
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-md bg-[#eef3f9] px-3 py-2 text-sm">
+                  <span>
+                    Llegada el <strong>{fecha(seleccion)}</strong>. Ahora toca la última noche de la estadía (la misma, si es una sola noche).
+                  </span>
+                  <button className="font-medium text-puerta hover:underline" onClick={() => setSeleccion(null)}>
+                    Cancelar
+                  </button>
+                </div>
+              )}
               <div className="grid grid-cols-7 pb-1">
                 {SEMANA.map((d) => (
                   <span key={d} className="text-center text-xs font-medium text-gris">{d}</span>
@@ -188,9 +245,18 @@ export default function CalendarioCasa() {
                         return (
                           <div
                             key={d}
-                            className={`flex h-20 flex-col justify-between border-r border-linea p-1 last:border-r-0 sm:h-24 sm:p-1.5 ${
+                            role={admin && !ocupadas.has(d) ? "button" : undefined}
+                            tabIndex={admin && !ocupadas.has(d) ? 0 : undefined}
+                            aria-label={admin && !ocupadas.has(d) ? `${fecha(d, true)}, noche libre` : undefined}
+                            onClick={() => tocarDia(d)}
+                            onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), tocarDia(d))}
+                            onMouseEnter={() => setEncima(d)}
+                            onMouseLeave={() => setEncima((x) => (x === d ? null : x))}
+                            className={`flex h-20 flex-col justify-between border-r border-linea p-1 outline-offset-[-2px] last:border-r-0 sm:h-24 sm:p-1.5 ${
                               fuera ? "bg-fondo/70" : ""
-                            } ${bloqueado ? "bg-[repeating-linear-gradient(135deg,#eceef1,#eceef1_4px,#f7f8f9_4px,#f7f8f9_8px)]" : ""}`}
+                            } ${bloqueado ? "bg-[repeating-linear-gradient(135deg,#eceef1,#eceef1_4px,#f7f8f9_4px,#f7f8f9_8px)]" : ""} ${
+                              enSeleccion(d) ? "!bg-[#dce8f5]" : ""
+                            } ${admin && !ocupadas.has(d) ? "cursor-pointer hover:bg-[#f3f7fb]" : ""}`}
                             title={
                               bloqueado
                                 ? `Bloqueado${t?.motivo ? ` (${t.motivo})` : ""}`
@@ -252,6 +318,7 @@ export default function CalendarioCasa() {
                 <span className="flex items-center gap-1"><span className="inline-block h-3 w-3 rounded-sm bg-[#e8c35a]" /> Solicitud</span>
                 <span className="flex items-center gap-1"><span className="inline-block h-3 w-3 rounded-sm bg-[#c8ccd2]" /> Bloqueado</span>
                 <span>Precio por noche de Hospitable en los días libres.</span>
+                {admin && !seleccion && <span className="font-medium text-tinta">Toca un día libre para registrar una reserva.</span>}
               </p>
             </div>
           )}
@@ -320,10 +387,23 @@ export default function CalendarioCasa() {
       </div>
 
       <div className="mt-6">
-        <ListaReservas mes={mes} version={0} propiedadId={casa.id} />
+        <ListaReservas mes={mes} version={version} propiedadId={casa.id} onCambio={recargarTodo} />
       </div>
 
-      <ModalReserva r={abierta} onCerrar={() => setAbierta(null)} />
+      <ModalReserva r={abierta} onCerrar={() => setAbierta(null)} onCambio={recargarTodo} />
+
+      <Modal titulo={`Registrar reserva en ${casa.nombre}`} abierto={nueva !== null} onCerrar={() => setNueva(null)}>
+        {nueva && (
+          <FormReservaManual
+            key={`${nueva.check_in}-${nueva.check_out}`}
+            inicial={{ propiedad_id: casa.id, ...nueva }}
+            onListo={() => {
+              setNueva(null);
+              recargarTodo();
+            }}
+          />
+        )}
+      </Modal>
     </div>
   );
 }
