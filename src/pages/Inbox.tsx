@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useSearchParams } from "react-router-dom";
 import { datosDe, useConsulta, useSesion } from "../lib/sesion";
 import { invocarHospitable, invocarMensajes, mensajeError, supabase } from "../lib/supabase";
 import { NOMBRE_CANAL, NOMBRE_ESTADO, deISO, fecha, hoyISO } from "../lib/formato";
@@ -97,7 +98,10 @@ export default function Inbox() {
   const [filtro, setFiltro] = useState<Filtro>("todas");
   const hoy = hoyISO();
   const [buscar, setBuscar] = useState("");
-  const [abierta, setAbierta] = useState<string | null>(null);
+  // Desde una reserva (calendario o lista) se llega con ?reserva=<id>
+  const [params] = useSearchParams();
+  const [abierta, setAbierta] = useState<string | null>(params.get("reserva"));
+  const [buscandoReserva, setBuscandoReserva] = useState(false);
   const [sincronizando, setSincronizando] = useState(false);
   const [ultimaSync, setUltimaSync] = useState<Date | null>(null);
   const [errorSync, setErrorSync] = useState<string | null>(null);
@@ -153,6 +157,19 @@ export default function Inbox() {
   }, [lista.datos, buscar, filtro, hoy]);
 
   const seleccionada = (lista.datos ?? []).find((c) => c.reserva_id === abierta) ?? null;
+
+  const pedida = params.get("reserva");
+  const yaBuscada = useRef(false);
+  useEffect(() => {
+    if (!pedida || yaBuscada.current || !lista.datos || lista.datos.some((c) => c.reserva_id === pedida)) return;
+    yaBuscada.current = true;
+    setBuscandoReserva(true);
+    invocarMensajes({ accion: "sincronizar", reserva_id: pedida })
+      .then(() => lista.recargar())
+      .catch(() => {})
+      .finally(() => setBuscandoReserva(false));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pedida, lista.datos]);
   // Los conteos solo tienen sentido sobre la lista activa (las resueltas vienen aparte)
   const conteo = (f: Filtro) => (filtro === "archivadas" ? null : (lista.datos ?? []).filter((c) => cumple(c, f, hoy)).length);
 
@@ -273,6 +290,19 @@ export default function Inbox() {
               onVolver={() => setAbierta(null)}
               onCambio={lista.recargar}
             />
+          ) : abierta && lista.datos ? (
+            <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
+              <Vacio>
+                {buscandoReserva
+                  ? "Buscando los mensajes de esta reserva en Hospitable…"
+                  : filtro === "archivadas"
+                    ? "Esta conversación no está entre las resueltas."
+                    : "Esta reserva todavía no tiene mensajes en el inbox, o está entre las resueltas."}
+              </Vacio>
+              <button className="text-sm font-medium text-puerta hover:underline" onClick={() => setAbierta(null)}>
+                Ver todas las conversaciones
+              </button>
+            </div>
           ) : (
             <div className="flex flex-1 items-center justify-center p-8">
               <Vacio>Elige una conversación para leerla y responder.</Vacio>

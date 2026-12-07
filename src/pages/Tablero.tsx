@@ -133,7 +133,7 @@ export default function Tablero() {
               {datos.porContabilizar > 0 && (
                 <Aviso tipo="alerta">
                   Hay {datos.porContabilizar} reservas que ya llegaron y no se han contabilizado.{" "}
-                  <Link to="/reservas" className="font-semibold underline">Contabilizarlas</Link>
+                  <Link to="/calendario?vista=lista" className="font-semibold underline">Contabilizarlas</Link>
                 </Aviso>
               )}
               {datos.porLiquidar > 0 && (

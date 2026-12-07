@@ -43,7 +43,7 @@ La seguridad vive en la base de datos: RLS en todas las tablas y escritura conta
 
 ```
 src/
-  pages/        Tablero, Inbox, Calendario, Reservas, Experiencia, Metricas, Movimientos, Administracion, Caja, Reportes, Configuracion, Login
+  pages/        Tablero, Inbox, Calendario, CalendarioCasa, Experiencia, Metricas, Movimientos, Administracion, Caja, Reportes, Configuracion, Login
   components/   Layout y componentes de interfaz
   lib/          Cliente de Supabase, sesión, formatos y tipos
 supabase/
@@ -111,6 +111,7 @@ Usa pg_cron y pg_net. Las funciones reconocen la llamada por el encabezado `x-cr
 
 ## Calendario, precios y métricas
 
-- **Calendario** (`/calendario`): todas las casas en un mes, con las reservas de mediodía a mediodía como en Hospitable, los bloqueos y el precio de cada noche libre. Los precios, la disponibilidad y la estadía mínima se traen del calendario de Hospitable al sincronizar (`bnb.tarifas`, de 30 días atrás a un año adelante).
+- **Calendarios** (`/calendario`, reemplaza la antigua página Reservas; `/reservas` redirige a la lista): todas las casas en un mes, con las reservas de mediodía a mediodía como en Hospitable, los bloqueos y el precio de cada noche libre. Arriba están Sincronizar, Contabilizar reservas y Registrar reserva manual; la pestaña **Lista de reservas** tiene la tabla del mes con su estado contable (antes en Reservas). Las piezas compartidas viven en `src/components/Reservas.tsx`.
+- **Calendario de una casa** (`/calendario/:id`, al tocar el nombre de la casa): el mes en semanas con el precio y la estadía mínima de cada noche libre, las reservas y bloqueos, el resumen del mes (ocupación, llegadas, ingresos de las noches del mes, noches libres y su precio promedio), las próximas llegadas y la lista de reservas de esa casa. El detalle de una reserva abre su conversación en el Inbox (`/inbox?reserva=<id>`). Los precios, la disponibilidad y la estadía mínima se traen del calendario de Hospitable al sincronizar (`bnb.tarifas`, de 30 días atrás a un año adelante).
 - **Precios** (pestaña del calendario): reglas por casa en `bnb.precios` (precio base, mínimo, máximo, recargo de fin de semana, temporadas y descuento de última hora) y una tabla de los próximos 60 días con el precio de Hospitable frente al sugerido. Mientras Hospitable esté conectado, el precio que ven los huéspedes es el de Hospitable; estas reglas son las que se aplicarán con Beds24.
 - **Métricas** (`/metricas`): los mismos indicadores del tablero de Hospitable (ingreso neto, reservas, tarifa promedio, ocupación, estadía media, cancelación, calificación de reseñas, comisiones, reservas por canal y ocupación en el tiempo), filtrables por periodo, casa, canal y moneda, y comparados con el periodo anterior. Usa `bnb.metricas_periodo`.

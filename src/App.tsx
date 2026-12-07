@@ -1,12 +1,11 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { BrowserRouter, Route, Routes } from "react-router-dom";
+import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { ProveedorSesion, useSesion } from "./lib/sesion";
 import { supabase, mensajeError } from "./lib/supabase";
 import { Aviso, Campo, ProveedorToast } from "./components/ui";
 import Layout from "./components/Layout";
 import Login from "./pages/Login";
 import Tablero from "./pages/Tablero";
-import Reservas from "./pages/Reservas";
 import Movimientos from "./pages/Movimientos";
 import Caja from "./pages/Caja";
 import Reportes from "./pages/Reportes";
@@ -15,6 +14,7 @@ import Administracion from "./pages/Administracion";
 import Inbox from "./pages/Inbox";
 import Experiencia from "./pages/Experiencia";
 import Calendario from "./pages/Calendario";
+import CalendarioCasa from "./pages/CalendarioCasa";
 import Metricas from "./pages/Metricas";
 
 function NuevaClave({ onListo }: { onListo: () => void }) {
@@ -124,10 +124,11 @@ function Puerta() {
     <Routes>
       <Route element={<Layout />}>
         <Route index element={<Tablero />} />
-        <Route path="reservas" element={<Reservas />} />
+        <Route path="reservas" element={<Navigate to="/calendario?vista=lista" replace />} />
         <Route path="inbox" element={<Inbox />} />
         <Route path="experiencia" element={<Experiencia />} />
         <Route path="calendario" element={<Calendario />} />
+        <Route path="calendario/:id" element={<CalendarioCasa />} />
         <Route path="metricas" element={<Metricas />} />
         <Route path="movimientos" element={<Movimientos />} />
         <Route path="caja" element={<Caja />} />

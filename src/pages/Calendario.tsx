@@ -1,26 +1,23 @@
-import { useMemo, useState, type FormEvent } from "react";
-import { Link } from "react-router-dom";
+import { useMemo, useState, type CSSProperties, type FormEvent } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import { datosDe, useConsulta, useSesion } from "../lib/sesion";
 import { mensajeError, supabase } from "../lib/supabase";
-import {
-  NOMBRE_CANAL,
-  NOMBRE_ESTADO,
-  colorFachada,
-  deISO,
-  dinero,
-  fecha,
-  hoyISO,
-  inicioMes,
-  nombreMes,
-  sumarDias,
-  sumarMeses,
-} from "../lib/formato";
+import { colorFachada, deISO, dinero, fecha, fechaHora, hoyISO, inicioMes, nombreMes, sumarDias, sumarMeses } from "../lib/formato";
 import type { PrecioCasa, Reserva, Tarifa } from "../lib/tipos";
-import { Aviso, Campo, Cargando, EncabezadoPagina, Modal, Pestanas, Seccion, Vacio, useAvisar } from "../components/ui";
+import { Aviso, Campo, Cargando, EncabezadoPagina, Modal, Pestanas, Seccion, SelectorMes, Vacio, useAvisar } from "../components/ui";
+import { AvisoSinFuente, FormReservaManual, ListaReservas, ModalReserva, useAccionesReservas } from "../components/Reservas";
 
-type Vista = "ocupacion" | "precios";
+// Calendarios: reemplaza la antigua página Reservas. Todas las casas en un mes (como el calendario de Hospitable),
+// la lista de reservas con su estado contable y las reglas de precio. Cada casa abre su propio calendario.
+
+type Vista = "casas" | "lista" | "precios";
+const VISTAS: Vista[] = ["casas", "lista", "precios"];
 
 const DIAS_CORTOS = ["D", "L", "M", "M", "J", "V", "S"];
+
+export function mesDeParametro(v: string | null): string {
+  return v && /^\d{4}-\d{2}-01$/.test(v) ? v : inicioMes(hoyISO());
+}
 
 function diasDelMes(mes: string): string[] {
   const fin = deISO(sumarDias(inicioMes(sumarMeses(mes, 1)), -1)).getDate();
@@ -28,34 +25,97 @@ function diasDelMes(mes: string): string[] {
 }
 
 export default function Calendario() {
-  const [vista, setVista] = useState<Vista>("ocupacion");
+  const { puede } = useSesion();
+  const [params, setParams] = useSearchParams();
+  const vista = (VISTAS.includes(params.get("vista") as Vista) ? params.get("vista") : "casas") as Vista;
+  const mes = mesDeParametro(params.get("mes"));
+  const [version, setVersion] = useState(0);
+  const [manual, setManual] = useState(false);
+  const acciones = useAccionesReservas(() => setVersion((v) => v + 1));
+
+  function cambiar(cambios: Record<string, string | null>) {
+    const p = new URLSearchParams(params);
+    for (const [k, v] of Object.entries(cambios)) {
+      if (v === null) p.delete(k);
+      else p.set(k, v);
+    }
+    setParams(p, { replace: true });
+  }
+
   return (
     <div>
       <EncabezadoPagina
-        titulo="Calendario"
-        descripcion="La ocupación y el precio por noche de todas las casas, como en Hospitable. Los precios se traen al sincronizar."
+        titulo="Calendarios"
+        descripcion="Las reservas de todas las casas, con el precio de cada noche libre. Toca el nombre de una casa para abrir su calendario. Las reservas en pesos se contabilizan el día de llegada; las de dólares, cuando se liquida el pago."
+        acciones={
+          <>
+            {puede("admin") && (
+              <button className="btn btn-secundario" onClick={() => setManual(true)}>
+                Registrar reserva manual
+              </button>
+            )}
+            <button className="btn btn-secundario" onClick={acciones.contabilizar} disabled={acciones.ocupado !== null}>
+              {acciones.ocupado === "contab" ? "Contabilizando…" : "Contabilizar reservas"}
+            </button>
+            <button className="btn btn-primario" onClick={acciones.sincronizar} disabled={acciones.ocupado !== null || !acciones.conectado}>
+              {acciones.ocupado === "sync" ? "Sincronizando…" : `Sincronizar con ${acciones.fuente}`}
+            </button>
+          </>
+        }
       />
+      {!acciones.cargando && !acciones.conectado && (
+        <div className="mb-4">
+          <AvisoSinFuente />
+        </div>
+      )}
+      {acciones.ultimaSync && (
+        <p className="-mt-2 mb-3 text-sm text-gris">
+          Última sincronización con {acciones.fuente}: {fechaHora(acciones.ultimaSync)}
+        </p>
+      )}
       <Pestanas
         valor={vista}
-        onCambio={setVista}
+        onCambio={(v) => cambiar({ vista: v === "casas" ? null : v })}
         opciones={[
-          { valor: "ocupacion", etiqueta: "Ocupación" },
+          { valor: "casas", etiqueta: "Todas las casas" },
+          { valor: "lista", etiqueta: "Lista de reservas" },
           { valor: "precios", etiqueta: "Precios" },
         ]}
       />
-      {vista === "ocupacion" ? <Ocupacion /> : <Precios />}
+      {vista === "casas" && <Ocupacion mes={mes} onMes={(m) => cambiar({ mes: m })} version={version} />}
+      {vista === "lista" && (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <SelectorMes mes={mes} onCambio={(m) => cambiar({ mes: m })} etiqueta={nombreMes(mes)} />
+            <button className="text-sm font-medium text-puerta hover:underline" onClick={() => cambiar({ mes: null })}>
+              Ir a hoy
+            </button>
+          </div>
+          <ListaReservas mes={mes} version={version} />
+        </div>
+      )}
+      {vista === "precios" && <Precios casaInicial={params.get("casa")} />}
+
+      <Modal titulo="Registrar reserva manual" abierto={manual} onCerrar={() => setManual(false)}>
+        <FormReservaManual
+          onListo={() => {
+            setManual(false);
+            setVersion((v) => v + 1);
+          }}
+        />
+      </Modal>
     </div>
   );
 }
 
-// ---------- Ocupación ----------
+// ---------- Todas las casas ----------
 
-function Ocupacion() {
+function Ocupacion({ mes, onMes, version }: { mes: string; onMes: (m: string) => void; version: number }) {
   const { catalogos } = useSesion();
   const hoy = hoyISO();
-  const [mes, setMes] = useState(inicioMes(hoy));
   const [abierta, setAbierta] = useState<Reserva | null>(null);
   const casas = catalogos.propiedades.filter((p) => p.activa);
+  const indiceCasa = new Map(catalogos.propiedades.map((p, i) => [p.id, i]));
   const dias = useMemo(() => diasDelMes(mes), [mes]);
   const desde = dias[0];
   const hasta = dias[dias.length - 1];
@@ -72,7 +132,7 @@ function Ocupacion() {
       supabase.from("tarifas").select("*").gte("fecha", desde).lte("fecha", hasta),
     ]);
     return { reservas: datosDe(r) as Reserva[], tarifas: datosDe(t) as Tarifa[] };
-  }, [desde, hasta]);
+  }, [desde, hasta, version]);
 
   const tarifaDe = useMemo(() => {
     const m = new Map<string, Tarifa>();
@@ -94,22 +154,28 @@ function Ocupacion() {
     return m;
   }, [datos?.reservas, desde, hasta]);
 
+  const sinCasa = (datos?.reservas ?? []).filter((r) => !r.propiedad_id && r.estado !== "bloqueo").length;
+
+  // Noches ocupadas por casa según las reservas de la app: ahí no se muestra precio
+  const nochesOcupadas = useMemo(() => {
+    const s = new Set<string>();
+    for (const r of datos?.reservas ?? []) {
+      if (!r.propiedad_id) continue;
+      for (let d = r.check_in; d < r.check_out; d = sumarDias(d, 1)) s.add(`${r.propiedad_id}:${d}`);
+    }
+    return s;
+  }, [datos?.reservas]);
+
   return (
     <Seccion
       titulo={
-        <span className="flex items-center gap-2 font-display text-lg font-semibold">
-          <button className="btn btn-secundario px-2 py-1 text-sm" onClick={() => setMes(sumarMeses(mes, -1))} aria-label="Mes anterior">
-            ←
-          </button>
-          <span className="inline-block min-w-40 text-center first-letter:uppercase">{nombreMes(mes)}</span>
-          <button className="btn btn-secundario px-2 py-1 text-sm" onClick={() => setMes(sumarMeses(mes, 1))} aria-label="Mes siguiente">
-            →
-          </button>
+        <span className="flex items-center gap-2">
+          <SelectorMes mes={mes} onCambio={onMes} etiqueta={nombreMes(mes)} />
         </span>
       }
       acciones={
         <span className="flex items-center gap-3 text-xs text-gris">
-          <button className="btn btn-secundario py-1 text-sm" onClick={() => setMes(inicioMes(hoy))}>
+          <button className="btn btn-secundario py-1 text-sm" onClick={() => onMes(inicioMes(hoy))}>
             Hoy
           </button>
           <span className="hidden items-center gap-3 sm:flex">
@@ -121,6 +187,13 @@ function Ocupacion() {
       }
     >
       {error && <div className="p-4"><Aviso tipo="error">{error}</Aviso></div>}
+      {sinCasa > 0 && (
+        <div className="px-4 pt-3">
+          <Aviso tipo="info">
+            {sinCasa} {sinCasa === 1 ? "reserva no tiene" : "reservas no tienen"} casa asignada: aparecen en la Lista de reservas.
+          </Aviso>
+        </div>
+      )}
       {cargando && !datos ? (
         <Cargando />
       ) : !casas.length ? (
@@ -142,7 +215,7 @@ function Ocupacion() {
               })}
             </div>
 
-            {casas.map((casa, i) => {
+            {casas.map((casa) => {
               const ocupadas = ocupadosPorCasa.get(casa.id) ?? 0;
               const reservas = (datos?.reservas ?? []).filter((r) => r.propiedad_id === casa.id);
               return (
@@ -151,13 +224,20 @@ function Ocupacion() {
                   className="relative grid items-stretch border-t border-linea"
                   style={{ gridTemplateColumns: `9rem repeat(${dias.length}, minmax(0, 1fr))`, minHeight: "3.4rem" }}
                 >
-                  <span className="flex flex-col justify-center py-1 pr-2">
-                    <span className="flex items-center gap-1.5 truncate text-sm font-medium">
-                      <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: colorFachada(i) }} />
+                  <Link
+                    to={`/calendario/${casa.id}?mes=${mes}`}
+                    className="group flex flex-col justify-center rounded-md py-1 pr-2 hover:bg-fondo"
+                    title={`Abrir el calendario de ${casa.nombre}`}
+                  >
+                    <span className="flex items-center gap-1.5 truncate text-sm font-medium group-hover:text-puerta group-hover:underline">
+                      <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: colorFachada(indiceCasa.get(casa.id) ?? 0) }} />
                       {casa.nombre}
+                      <span className="text-gris opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" aria-hidden="true">
+                        ›
+                      </span>
                     </span>
                     <span className="text-xs text-gris">{Math.round((ocupadas / dias.length) * 100)}% ocupada</span>
-                  </span>
+                  </Link>
 
                   {/* Celdas: precio por noche o día no disponible */}
                   {dias.map((d) => {
@@ -171,7 +251,7 @@ function Ocupacion() {
                         } ${bloqueado ? "bg-[repeating-linear-gradient(135deg,#eceef1,#eceef1_4px,#f7f8f9_4px,#f7f8f9_8px)]" : ""}`}
                         title={bloqueado ? `Bloqueado${t?.motivo ? ` (${t.motivo})` : ""}` : undefined}
                       >
-                        {t?.precio != null && t.disponible ? (
+                        {t?.precio != null && t.disponible && !nochesOcupadas.has(`${casa.id}:${d}`) ? (
                           <span className="text-gris">{t.moneda === "USD" ? "$" : ""}{Math.round(t.precio)}</span>
                         ) : null}
                       </span>
@@ -188,24 +268,15 @@ function Ocupacion() {
                       const ini = empieza ? (dias.indexOf(r.check_in) + 0.5) / n : 0;
                       const fin = termina ? (dias.indexOf(r.check_out) + 0.5) / n : 1;
                       if (fin <= ini) return null;
-                      const estilo =
-                        r.estado === "bloqueo"
-                          ? "bg-[#c8ccd2] text-tinta"
-                          : r.estado === "confirmada"
-                            ? "bg-puerta text-white hover:brightness-125"
-                            : "bg-[#e8c35a] text-tinta hover:brightness-105";
                       return (
-                        <button
+                        <BarraReserva
                           key={r.id}
-                          onClick={() => r.estado !== "bloqueo" && setAbierta(r)}
-                          className={`pointer-events-auto absolute top-1/2 flex h-7 -translate-y-1/2 items-center overflow-hidden px-2 text-xs font-medium shadow-sm ${estilo} ${
-                            empieza ? "rounded-l-full" : ""
-                          } ${termina ? "rounded-r-full" : ""} ${r.estado === "bloqueo" ? "cursor-default" : ""}`}
+                          r={r}
+                          empieza={empieza}
+                          termina={termina}
                           style={{ left: `calc(${ini * 100}% + 1px)`, width: `calc(${(fin - ini) * 100}% - 2px)` }}
-                          title={`${r.estado === "bloqueo" ? "Bloqueado" : r.huesped ?? "Reserva"}: ${fecha(r.check_in)} a ${fecha(r.check_out)}`}
-                        >
-                          <span className="truncate">{r.estado === "bloqueo" ? "Bloqueado" : r.huesped ?? "Reserva"}</span>
-                        </button>
+                          onAbrir={setAbierta}
+                        />
                       );
                     })}
                   </div>
@@ -215,35 +286,45 @@ function Ocupacion() {
           </div>
         </div>
       )}
-
-      <Modal titulo={abierta?.huesped ?? "Reserva"} abierto={abierta !== null} onCerrar={() => setAbierta(null)}>
-        {abierta && (
-          <div className="space-y-1.5 text-sm">
-            <p className="text-gris">
-              {catalogos.propiedades.find((p) => p.id === abierta.propiedad_id)?.nombre ?? "Sin casa"}, {NOMBRE_CANAL[abierta.canal] ?? abierta.canal},{" "}
-              {(NOMBRE_ESTADO[abierta.estado] ?? abierta.estado).toLowerCase()}
-            </p>
-            <p>
-              {fecha(abierta.check_in, true)} a {fecha(abierta.check_out, true)}, {abierta.noches} {abierta.noches === 1 ? "noche" : "noches"}
-              {abierta.adultos ? `, ${abierta.adultos + (abierta.ninos ?? 0)} huéspedes` : ""}
-            </p>
-            {abierta.total > 0 && (
-              <p>
-                Total {dinero(abierta.total, abierta.moneda)}, comisión {dinero(abierta.comision, abierta.moneda)}
-              </p>
-            )}
-            <p className="flex gap-4 pt-2">
-              <Link className="font-medium text-puerta hover:underline" to="/reservas">
-                Ver en Reservas
-              </Link>
-              <Link className="font-medium text-puerta hover:underline" to="/inbox">
-                Abrir en el Inbox
-              </Link>
-            </p>
-          </div>
-        )}
-      </Modal>
+      <ModalReserva r={abierta} onCerrar={() => setAbierta(null)} />
     </Seccion>
+  );
+}
+
+// Barra de una reserva o un bloqueo, compartida por el calendario general y el de cada casa
+export function BarraReserva({
+  r,
+  empieza,
+  termina,
+  style,
+  onAbrir,
+  className = "top-1/2 h-7 -translate-y-1/2",
+}: {
+  r: Reserva;
+  empieza: boolean;
+  termina: boolean;
+  style: CSSProperties;
+  onAbrir: (r: Reserva) => void;
+  className?: string;
+}) {
+  const estilo =
+    r.estado === "bloqueo"
+      ? "bg-[#c8ccd2] text-tinta cursor-default"
+      : r.estado === "confirmada"
+        ? "bg-puerta text-white hover:brightness-125"
+        : "bg-[#e8c35a] text-tinta hover:brightness-105";
+  const nombre = r.estado === "bloqueo" ? "Bloqueado" : r.huesped ?? "Reserva";
+  return (
+    <button
+      onClick={() => r.estado !== "bloqueo" && onAbrir(r)}
+      className={`pointer-events-auto absolute flex items-center overflow-hidden px-2 text-xs font-medium shadow-sm ${className} ${estilo} ${
+        empieza ? "rounded-l-full" : ""
+      } ${termina ? "rounded-r-full" : ""}`}
+      style={style}
+      title={`${nombre}: ${fecha(r.check_in)} a ${fecha(r.check_out)}`}
+    >
+      <span className="truncate">{nombre}</span>
+    </button>
   );
 }
 
@@ -251,11 +332,11 @@ function Ocupacion() {
 
 const CONFIG_VACIA = { base: "", moneda: "USD", minimo: "", maximo: "", fin_semana_pct: "0" };
 
-function Precios() {
+function Precios({ casaInicial }: { casaInicial: string | null }) {
   const { catalogos, puede } = useSesion();
   const avisar = useAvisar();
   const casas = catalogos.propiedades.filter((p) => p.activa);
-  const [casa, setCasa] = useState(casas[0]?.id ?? "");
+  const [casa, setCasa] = useState(casas.find((c) => c.id === casaInicial)?.id ?? casas[0]?.id ?? "");
   const [f, setF] = useState<typeof CONFIG_VACIA>(CONFIG_VACIA);
   const [temporadas, setTemporadas] = useState<{ nombre: string; desde: string; hasta: string; pct: string }[]>([]);
   const [ultima, setUltima] = useState({ dias: "", pct: "" });
