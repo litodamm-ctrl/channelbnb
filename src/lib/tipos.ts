@@ -132,6 +132,7 @@ export interface Conversacion {
   no_leidos: number;
   borrador_pendiente: boolean;
   archivada: boolean;
+  destacada: boolean;
 }
 
 export interface Mensaje {
@@ -188,9 +189,11 @@ export interface Automatizacion {
   dias: number;
   hora: string;
   cuerpo: string;
+  cuerpo_es: string | null;
   canales: string[] | null;
   propiedades: string[] | null;
   activa: boolean;
+  origen: string | null;
 }
 
 export interface Resena {
@@ -208,4 +211,30 @@ export interface Resena {
   publicada_en: string | null;
   puede_responder: boolean;
   borrador: string | null;
+}
+
+// Calendario y precios
+export interface Tarifa {
+  propiedad_id: string;
+  fecha: string;
+  precio: number | null;
+  moneda: string | null;
+  disponible: boolean;
+  motivo: string | null;
+  reserva_externa: string | null;
+  min_noches: number | null;
+  cerrado_llegada: boolean;
+  cerrado_salida: boolean;
+}
+
+export interface PrecioCasa {
+  propiedad_id: string;
+  base: number;
+  moneda: string;
+  minimo: number | null;
+  maximo: number | null;
+  fin_semana_pct: number;
+  temporadas: { nombre: string; desde: string; hasta: string; pct: number }[];
+  ultima_hora: { dias?: number; pct?: number };
+  estadia_larga: { noches?: number; pct?: number };
 }

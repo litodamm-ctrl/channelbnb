@@ -14,6 +14,8 @@ import Configuracion from "./pages/Configuracion";
 import Administracion from "./pages/Administracion";
 import Inbox from "./pages/Inbox";
 import Experiencia from "./pages/Experiencia";
+import Calendario from "./pages/Calendario";
+import Metricas from "./pages/Metricas";
 
 function NuevaClave({ onListo }: { onListo: () => void }) {
   const [clave, setClave] = useState("");
@@ -125,6 +127,8 @@ function Puerta() {
         <Route path="reservas" element={<Reservas />} />
         <Route path="inbox" element={<Inbox />} />
         <Route path="experiencia" element={<Experiencia />} />
+        <Route path="calendario" element={<Calendario />} />
+        <Route path="metricas" element={<Metricas />} />
         <Route path="movimientos" element={<Movimientos />} />
         <Route path="caja" element={<Caja />} />
         <Route path="administracion" element={<Administracion />} />

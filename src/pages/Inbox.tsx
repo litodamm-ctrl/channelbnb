@@ -1,11 +1,72 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { datosDe, useConsulta, useSesion } from "../lib/sesion";
 import { invocarHospitable, invocarMensajes, mensajeError, supabase } from "../lib/supabase";
-import { NOMBRE_CANAL, NOMBRE_ESTADO, fecha } from "../lib/formato";
+import { NOMBRE_CANAL, NOMBRE_ESTADO, deISO, fecha, hoyISO } from "../lib/formato";
 import type { Borrador, Conversacion, Mensaje, Plantilla } from "../lib/tipos";
-import { Aviso, Cargando, EncabezadoPagina, Pestanas, Vacio, useAvisar } from "../components/ui";
+import { Aviso, Cargando, EncabezadoPagina, Vacio, useAvisar } from "../components/ui";
 
-type Filtro = "todas" | "sin_leer" | "archivadas";
+// Mismas categorías que el Inbox de Hospitable: por estado de la conversación y por etapa de la estadía
+type Filtro = "todas" | "sin_leer" | "esperando" | "destacadas" | "archivadas" | "llegan" | "alojados" | "salieron";
+
+const ESTADOS: { valor: Filtro; etiqueta: string }[] = [
+  { valor: "todas", etiqueta: "Todos los mensajes" },
+  { valor: "sin_leer", etiqueta: "Sin leer" },
+  { valor: "esperando", etiqueta: "Esperando respuesta" },
+  { valor: "destacadas", etiqueta: "Destacadas" },
+  { valor: "archivadas", etiqueta: "Resueltas" },
+];
+
+const ETAPAS: { valor: Filtro; etiqueta: string }[] = [
+  { valor: "llegan", etiqueta: "Próximas llegadas" },
+  { valor: "alojados", etiqueta: "Alojados ahora" },
+  { valor: "salieron", etiqueta: "Ya salieron" },
+];
+
+const VACIOS: Record<Filtro, string> = {
+  todas: "Todavía no hay conversaciones. Se traen las de reservas activas o de los últimos 30 días.",
+  sin_leer: "Estás al día: no hay mensajes sin leer.",
+  esperando: "Ningún huésped está esperando respuesta.",
+  destacadas: "No hay conversaciones destacadas. Usa la estrella en una conversación para tenerla a mano.",
+  archivadas: "No hay conversaciones resueltas.",
+  llegan: "No hay conversaciones de próximas llegadas.",
+  alojados: "No hay conversaciones de huéspedes alojados ahora.",
+  salieron: "No hay conversaciones de huéspedes que ya salieron.",
+};
+
+function cumple(c: Conversacion, f: Filtro, hoy: string) {
+  switch (f) {
+    case "sin_leer":
+      return c.no_leidos > 0;
+    case "esperando":
+      return c.ultimo_remitente === "huesped";
+    case "destacadas":
+      return c.destacada;
+    case "llegan":
+      return c.check_in > hoy && c.estado !== "cancelada";
+    case "alojados":
+      return c.check_in <= hoy && c.check_out > hoy && c.estado !== "cancelada";
+    case "salieron":
+      return c.check_out <= hoy;
+    default:
+      return true;
+  }
+}
+
+// Etapa de la estadía, como la muestra Hospitable en cada conversación
+function etapa(c: Conversacion, hoy: string) {
+  if (c.estado === "cancelada") return "Cancelada";
+  const dias = (a: string, b: string) => Math.round((deISO(a).getTime() - deISO(b).getTime()) / 86_400_000);
+  if (c.check_in > hoy) {
+    const n = dias(c.check_in, hoy);
+    if (n === 1) return "Llega mañana";
+    return n <= 14 ? `Llega en ${n} días` : `Llega el ${fecha(c.check_in)}`;
+  }
+  if (c.check_in === hoy) return "Llega hoy";
+  if (c.check_out > hoy) return c.check_out === hoy ? "Sale hoy" : `Alojado, sale el ${fecha(c.check_out)}`;
+  if (c.check_out === hoy) return "Sale hoy";
+  const n = dias(hoy, c.check_out);
+  return n === 1 ? "Salió ayer" : `Salió hace ${n} días`;
+}
 
 const hora = new Intl.DateTimeFormat("es-CO", { hour: "numeric", minute: "2-digit" });
 const diaCorto = new Intl.DateTimeFormat("es-CO", { day: "numeric", month: "short" });
@@ -34,6 +95,7 @@ function etiquetaOrigen(origen: string | null) {
 export default function Inbox() {
   const avisar = useAvisar();
   const [filtro, setFiltro] = useState<Filtro>("todas");
+  const hoy = hoyISO();
   const [buscar, setBuscar] = useState("");
   const [abierta, setAbierta] = useState<string | null>(null);
   const [sincronizando, setSincronizando] = useState(false);
@@ -85,13 +147,14 @@ export default function Inbox() {
     const q = buscar.trim().toLowerCase();
     return (lista.datos ?? []).filter(
       (c) =>
-        (filtro !== "sin_leer" || c.no_leidos > 0) &&
+        cumple(c, filtro, hoy) &&
         (!q || (c.huesped ?? "").toLowerCase().includes(q) || (c.propiedad ?? "").toLowerCase().includes(q))
     );
-  }, [lista.datos, buscar, filtro]);
+  }, [lista.datos, buscar, filtro, hoy]);
 
   const seleccionada = (lista.datos ?? []).find((c) => c.reserva_id === abierta) ?? null;
-  const sinLeer = (lista.datos ?? []).filter((c) => c.no_leidos > 0).length;
+  // Los conteos solo tienen sentido sobre la lista activa (las resueltas vienen aparte)
+  const conteo = (f: Filtro) => (filtro === "archivadas" ? null : (lista.datos ?? []).filter((c) => cumple(c, f, hoy)).length);
 
   return (
     <div>
@@ -110,18 +173,42 @@ export default function Inbox() {
         </div>
       )}
 
-      <div className="grid overflow-hidden rounded-lg border border-linea bg-white lg:h-[calc(100vh-12rem)] lg:grid-cols-[22rem_1fr]">
+      <div className="grid overflow-hidden rounded-lg border border-linea bg-white lg:h-[calc(100vh-12rem)] lg:grid-cols-[12rem_21rem_1fr]">
+        <nav className="hidden min-h-0 overflow-y-auto border-r border-linea bg-fondo/60 py-3 lg:block" aria-label="Categorías del inbox">
+          <p className="px-4 pb-1 text-xs font-semibold text-gris">Estado</p>
+          {ESTADOS.map((o) => (
+            <Categoria key={o.valor} activa={filtro === o.valor} n={o.valor === "archivadas" ? null : conteo(o.valor)} onClick={() => setFiltro(o.valor)}>
+              {o.etiqueta}
+            </Categoria>
+          ))}
+          <p className="px-4 pb-1 pt-4 text-xs font-semibold text-gris">Etapa de la estadía</p>
+          {ETAPAS.map((o) => (
+            <Categoria key={o.valor} activa={filtro === o.valor} n={conteo(o.valor)} onClick={() => setFiltro(o.valor)}>
+              {o.etiqueta}
+            </Categoria>
+          ))}
+        </nav>
         <aside className={`flex min-h-0 flex-col border-linea lg:border-r ${abierta ? "hidden lg:flex" : "flex"}`}>
           <div className="space-y-2 border-b border-linea p-3">
-            <Pestanas
-              valor={filtro}
-              onCambio={setFiltro}
-              opciones={[
-                { valor: "todas", etiqueta: "Todas" },
-                { valor: "sin_leer", etiqueta: sinLeer ? `Sin leer (${sinLeer})` : "Sin leer" },
-                { valor: "archivadas", etiqueta: "Archivadas" },
-              ]}
-            />
+            <div className="lg:hidden">
+            <select
+              className="campo py-1.5"
+              value={filtro}
+              onChange={(e) => setFiltro(e.target.value as Filtro)}
+              aria-label="Categoría"
+            >
+              <optgroup label="Estado">
+                {ESTADOS.map((o) => (
+                  <option key={o.valor} value={o.valor}>{o.etiqueta}</option>
+                ))}
+              </optgroup>
+              <optgroup label="Etapa de la estadía">
+                {ETAPAS.map((o) => (
+                  <option key={o.valor} value={o.valor}>{o.etiqueta}</option>
+                ))}
+              </optgroup>
+            </select>
+            </div>
             <input
               className="campo py-1.5"
               placeholder="Buscar huésped o casa"
@@ -137,13 +224,7 @@ export default function Inbox() {
             {lista.cargando && !lista.datos ? (
               <Cargando />
             ) : conversaciones.length === 0 ? (
-              <Vacio>
-                {filtro === "sin_leer"
-                  ? "Estás al día: no hay mensajes sin leer."
-                  : filtro === "archivadas"
-                    ? "No hay conversaciones archivadas."
-                    : "Todavía no hay conversaciones. Se traen las de reservas activas o de los últimos 30 días."}
-              </Vacio>
+              <Vacio>{VACIOS[filtro]}</Vacio>
             ) : (
               <ul>
                 {conversaciones.map((c) => (
@@ -155,11 +236,14 @@ export default function Inbox() {
                       }`}
                     >
                       <span className="flex items-baseline justify-between gap-2">
-                        <span className={`truncate ${c.no_leidos ? "font-semibold" : "font-medium"}`}>{c.huesped ?? "Sin nombre"}</span>
+                        <span className={`flex min-w-0 items-center gap-1 ${c.no_leidos ? "font-semibold" : "font-medium"}`}>
+                          {c.destacada && <span className="shrink-0 text-ocre" aria-label="Destacada">★</span>}
+                          <span className="truncate">{c.huesped ?? "Sin nombre"}</span>
+                        </span>
                         <span className="shrink-0 text-xs text-gris">{cuandoCorto(c.ultimo_en)}</span>
                       </span>
                       <span className="block truncate text-xs text-gris">
-                        {c.propiedad ?? "Sin casa"}, {fecha(c.check_in)} a {fecha(c.check_out)}
+                        <span className="font-medium text-tinta/80">{etapa(c, hoy)}</span>, {c.propiedad ?? "Sin casa"}
                       </span>
                       <span className="mt-0.5 flex items-center gap-2">
                         <span className={`line-clamp-1 flex-1 text-sm ${c.no_leidos ? "text-tinta" : "text-gris"}`}>
@@ -285,10 +369,16 @@ function Hilo({ c, onVolver, onCambio }: { c: Conversacion; onVolver: () => void
     }
   }
 
+  async function destacar() {
+    const { error: err } = await supabase.rpc("destacar_conversacion", { p_reserva_id: c.reserva_id, p_destacar: !c.destacada });
+    if (err) return avisar(mensajeError(err), "error");
+    onCambio();
+  }
+
   async function archivar() {
     const { error: err } = await supabase.rpc("archivar_conversacion", { p_reserva_id: c.reserva_id, p_archivar: !c.archivada });
     if (err) return avisar(mensajeError(err), "error");
-    avisar(c.archivada ? "Conversación de vuelta en el inbox" : "Conversación archivada");
+    avisar(c.archivada ? "Conversación de vuelta en el inbox" : "Conversación marcada como resuelta");
     onCambio();
     onVolver();
   }
@@ -309,8 +399,17 @@ function Hilo({ c, onVolver, onCambio }: { c: Conversacion; onVolver: () => void
             {(NOMBRE_ESTADO[c.estado] ?? c.estado).toLowerCase()}
           </p>
         </div>
+        <button
+          className={`btn btn-secundario px-2.5 py-1 text-base leading-none ${c.destacada ? "text-ocre" : "text-gris"}`}
+          onClick={destacar}
+          aria-pressed={c.destacada}
+          aria-label={c.destacada ? "Quitar de destacadas" : "Destacar"}
+          title={c.destacada ? "Quitar de destacadas" : "Destacar"}
+        >
+          {c.destacada ? "★" : "☆"}
+        </button>
         <button className="btn btn-secundario py-1 text-sm" onClick={archivar}>
-          {c.archivada ? "Devolver al inbox" : "Archivar"}
+          {c.archivada ? "Devolver al inbox" : "Marcar resuelta"}
         </button>
       </header>
 
@@ -389,8 +488,12 @@ function Hilo({ c, onVolver, onCambio }: { c: Conversacion; onVolver: () => void
               aria-label="Insertar respuesta guardada"
             >
               <option value="">Respuesta guardada</option>
-              {(plantillas.datos ?? []).map((p) => (
-                <option key={p.id} value={p.id}>{p.titulo}</option>
+              {[...new Set((plantillas.datos ?? []).map((p) => p.categoria ?? "Otras"))].map((cat) => (
+                <optgroup key={cat} label={cat}>
+                  {(plantillas.datos ?? []).filter((p) => (p.categoria ?? "Otras") === cat).map((p) => (
+                    <option key={p.id} value={p.id}>{p.titulo}</option>
+                  ))}
+                </optgroup>
               ))}
             </select>
             <button type="button" className="btn btn-secundario py-1.5 text-sm" onClick={sugerir} disabled={sugiriendo}>
@@ -404,5 +507,20 @@ function Hilo({ c, onVolver, onCambio }: { c: Conversacion; onVolver: () => void
         </form>
       )}
     </>
+  );
+}
+
+function Categoria({ activa, n, onClick, children }: { activa: boolean; n: number | null; onClick: () => void; children: string }) {
+  return (
+    <button
+      onClick={onClick}
+      aria-current={activa ? "page" : undefined}
+      className={`flex w-full items-center justify-between px-4 py-1.5 text-left text-sm ${
+        activa ? "bg-white font-semibold text-puerta shadow-[inset_3px_0_0_var(--color-puerta)]" : "text-tinta hover:bg-white/70"
+      }`}
+    >
+      <span className="truncate">{children}</span>
+      {n ? <span className="ml-2 text-xs tabular-nums text-gris">{n}</span> : null}
+    </button>
   );
 }

@@ -8,10 +8,10 @@ import { Aviso, Campo, Cargando, EncabezadoPagina, Modal, Pestanas, Seccion, Vac
 type Vista = "guias" | "respuestas" | "automaticos" | "resenas";
 
 const VARIABLES =
-  "{huesped}, {nombre_completo}, {casa}, {llegada}, {salida}, {noches}, {hora_check_in}, {hora_check_out}, {direccion}, {como_llegar}, {acceso}, {wifi_red}, {wifi_clave}, {parqueo}, {codigo}";
+  "{huesped}, {nombre_completo}, {casa}, {llegada}, {salida}, {noches}, {huespedes}, {plataforma}, {total}, {hora_check_in}, {hora_check_out}, {direccion}, {como_llegar}, {acceso}, {wifi_red}, {wifi_clave}, {parqueo}, {codigo}";
 
 export default function Experiencia() {
-  const [vista, setVista] = useState<Vista>("guias");
+  const [vista, setVista] = useState<Vista>("automaticos");
   return (
     <div>
       <EncabezadoPagina
@@ -22,9 +22,9 @@ export default function Experiencia() {
         valor={vista}
         onCambio={setVista}
         opciones={[
-          { valor: "guias", etiqueta: "Guía de las casas" },
-          { valor: "respuestas", etiqueta: "Respuestas guardadas" },
           { valor: "automaticos", etiqueta: "Mensajes automáticos" },
+          { valor: "respuestas", etiqueta: "Respuestas guardadas" },
+          { valor: "guias", etiqueta: "Guía de las casas" },
           { valor: "resenas", etiqueta: "Reseñas" },
         ]}
       />
@@ -281,6 +281,14 @@ const MOMENTOS: Record<Automatizacion["momento"], string> = {
   despues_salida: "Días después de la salida",
 };
 
+// Mismas etapas en que Hospitable agrupa sus reglas de mensajería
+const GRUPOS: { titulo: string; momentos: Automatizacion["momento"][] }[] = [
+  { titulo: "Al reservar", momentos: ["al_confirmar"] },
+  { titulo: "Antes de la llegada", momentos: ["antes_llegada"] },
+  { titulo: "Durante la estadía", momentos: ["dia_llegada", "despues_llegada", "antes_salida", "dia_salida"] },
+  { titulo: "Después de la salida", momentos: ["despues_salida"] },
+];
+
 function describirMomento(a: Automatizacion) {
   const h = a.hora.slice(0, 5);
   switch (a.momento) {
@@ -318,6 +326,8 @@ function Automaticos() {
   const avisar = useAvisar();
   const [editando, setEditando] = useState<Partial<Automatizacion> | null>(null);
   const [vistaPrevia, setVistaPrevia] = useState<{ titulo: string; texto: string } | null>(null);
+  const { catalogos } = useSesion();
+  const nombreCasa = new Map(catalogos.propiedades.map((p) => [p.id, p.nombre]));
 
   const { datos, cargando, recargar } = useConsulta(async () => {
     const [a, p] = await Promise.all([
@@ -333,9 +343,13 @@ function Automaticos() {
   async function ver(p: Programado) {
     const a = datos?.automatizaciones.find((x) => x.id === p.automatizacion_id);
     if (!a) return;
-    const { data, error } = await supabase.rpc("redactar", { p_texto: a.cuerpo, p_reserva_id: p.reserva_id });
+    // Como en Hospitable: la versión en español va a los huéspedes que escriben en español
+    const r = await supabase.from("reservas").select("idioma:datos_hospitable->guest->>language").eq("id", p.reserva_id).maybeSingle();
+    const idioma = String((r.data as { idioma?: string } | null)?.idioma ?? "");
+    const texto = idioma.startsWith("es") && a.cuerpo_es ? a.cuerpo_es : a.cuerpo;
+    const { data, error } = await supabase.rpc("redactar", { p_texto: texto, p_reserva_id: p.reserva_id });
     if (error) return avisar(mensajeError(error), "error");
-    setVistaPrevia({ titulo: `${a.nombre}: ${p.huesped ?? "huésped"}`, texto: String(data) });
+    setVistaPrevia({ titulo: `${a.nombre}: ${p.huesped ?? "huésped"}${idioma ? ` (${idioma.startsWith("es") ? "español" : "inglés"})` : ""}`, texto: String(data) });
   }
 
   return (
@@ -363,14 +377,29 @@ function Automaticos() {
         ) : !datos?.automatizaciones.length ? (
           <Vacio>No hay mensajes automáticos.</Vacio>
         ) : (
+          <div>
+            {GRUPOS.map((g) => {
+              const lista = datos.automatizaciones.filter((a) => g.momentos.includes(a.momento));
+              if (!lista.length) return null;
+              return (
+                <div key={g.titulo}>
+                  <p className="border-b border-linea bg-fondo px-4 py-1.5 text-xs font-semibold text-gris">
+                    {g.titulo} <span className="font-normal">({lista.length})</span>
+                  </p>
           <ul className="divide-y divide-linea">
-            {datos.automatizaciones.map((a) => (
+            {lista.map((a) => (
               <li key={a.id} className="flex flex-wrap items-start gap-3 px-4 py-3">
                 <div className="min-w-0 flex-1">
                   <p className="font-medium">{a.nombre}</p>
                   <p className="text-sm text-gris">
                     {describirMomento(a)}
                     {a.canales?.length ? `, solo ${a.canales.map((c) => NOMBRE_CANAL[c] ?? c).join(" y ")}` : ""}
+                    {a.propiedades
+                      ? a.propiedades.length
+                        ? `, ${a.propiedades.map((id) => nombreCasa.get(id) ?? "casa").join(", ")}`
+                        : ", ninguna casa asignada"
+                      : ""}
+                    {a.origen?.startsWith("hospitable:") ? ", copiado de Hospitable" : ""}
                   </p>
                   <p className="mt-1 line-clamp-2 whitespace-pre-wrap text-sm">{a.cuerpo}</p>
                 </div>
@@ -382,6 +411,10 @@ function Automaticos() {
               </li>
             ))}
           </ul>
+                </div>
+              );
+            })}
+          </div>
         )}
       </Seccion>
 
@@ -443,8 +476,12 @@ function FormAutomatico({ a, onListo }: { a: Partial<Automatizacion>; onListo: (
     dias: String(a.dias ?? 1),
     hora: (a.hora ?? "10:00").slice(0, 5),
     cuerpo: a.cuerpo ?? "",
+    cuerpo_es: a.cuerpo_es ?? "",
     canales: a.canales ?? [],
+    casas: a.propiedades ?? null,
   });
+  const { catalogos } = useSesion();
+  const casasActivas = catalogos.propiedades.filter((p) => p.activa);
   const [error, setError] = useState<string | null>(null);
   const [guardando, setGuardando] = useState(false);
   const usaDias = !["dia_llegada", "dia_salida"].includes(f.momento);
@@ -459,7 +496,9 @@ function FormAutomatico({ a, onListo }: { a: Partial<Automatizacion>; onListo: (
       dias: usaDias ? Math.max(0, Math.min(60, Number(f.dias) || 0)) : 0,
       hora: f.hora || "10:00",
       cuerpo: f.cuerpo.trim(),
+      cuerpo_es: f.cuerpo_es.trim() || null,
       canales: f.canales.length ? f.canales : null,
+      propiedades: f.casas,
       actualizado_en: new Date().toISOString(),
     };
     const { error: err } = a.id
@@ -517,8 +556,34 @@ function FormAutomatico({ a, onListo }: { a: Partial<Automatizacion>; onListo: (
         </div>
         <p className="mt-1 text-xs text-gris">Sin marcar ninguno, aplica a todos.</p>
       </fieldset>
+      <fieldset className="text-sm">
+        <legend className="mb-1 font-medium">Casas</legend>
+        <label className="mb-1 flex items-center gap-2">
+          <input type="checkbox" checked={f.casas === null} onChange={(e) => setF({ ...f, casas: e.target.checked ? null : [] })} />
+          Todas las casas
+        </label>
+        {f.casas !== null && (
+          <div className="flex flex-wrap gap-x-4 gap-y-1 pl-6">
+            {casasActivas.map((c) => (
+              <label key={c.id} className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={f.casas?.includes(c.id) ?? false}
+                  onChange={() =>
+                    setF({ ...f, casas: f.casas?.includes(c.id) ? f.casas.filter((x) => x !== c.id) : [...(f.casas ?? []), c.id] })
+                  }
+                />
+                {c.nombre}
+              </label>
+            ))}
+          </div>
+        )}
+      </fieldset>
       <Campo etiqueta="Mensaje" ayuda={`Variables: ${VARIABLES}`}>
         <textarea className="campo min-h-40" value={f.cuerpo} onChange={(e) => setF({ ...f, cuerpo: e.target.value })} required maxLength={4000} />
+      </Campo>
+      <Campo etiqueta="Versión en español (opcional)" ayuda="Se usa con los huéspedes que escriben en español, como en Hospitable.">
+        <textarea className="campo min-h-32" value={f.cuerpo_es} onChange={(e) => setF({ ...f, cuerpo_es: e.target.value })} maxLength={4000} />
       </Campo>
       <div className="flex items-center justify-between">
         {a.id ? (

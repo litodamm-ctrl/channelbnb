@@ -43,7 +43,7 @@ La seguridad vive en la base de datos: RLS en todas las tablas y escritura conta
 
 ```
 src/
-  pages/        Tablero, Reservas, Inbox, Experiencia, Movimientos, Administracion, Caja, Reportes, Configuracion, Login
+  pages/        Tablero, Inbox, Calendario, Reservas, Experiencia, Metricas, Movimientos, Administracion, Caja, Reportes, Configuracion, Login
   components/   Layout y componentes de interfaz
   lib/          Cliente de Supabase, sesión, formatos y tipos
 supabase/
@@ -89,11 +89,13 @@ Una vez contabilizada, una reserva conserva monto, comisión, moneda, fecha de l
 
 ## Inbox y experiencia del huésped
 
-- **Inbox.** Muestra las conversaciones de las reservas activas y de las que salieron en los últimos 30 días. Los mensajes se traen de Hospitable al abrir el inbox y cada minuto mientras esté abierto, y cada 5 minutos desde el servidor si la tarea programada está activa (ver abajo). Solo se piden las conversaciones cuyo último mensaje cambió. Las respuestas se envían por Hospitable, que limita a 2 mensajes por minuto por reserva.
+- **Inbox.** Organizado como el de Hospitable: por estado (todos, sin leer, esperando respuesta, destacadas, resueltas) y por etapa de la estadía (próximas llegadas, alojados, ya salieron); cada conversación dice en qué etapa está ("Llega en 4 días"). Muestra las conversaciones de las reservas activas y de las que salieron en los últimos 30 días. Los mensajes se traen de Hospitable al abrir el inbox y cada minuto mientras esté abierto, y cada 5 minutos desde el servidor si la tarea programada está activa (ver abajo). Solo se piden las conversaciones cuyo último mensaje cambió. Las respuestas se envían por Hospitable, que limita a 2 mensajes por minuto por reserva.
 - **Agente de IA.** Usa la clave de OpenAI de la empresa, guardada en `bnb.integraciones` (solo la lee el servidor). Redacta con la conversación, la reserva, la guía de la casa, las respuestas guardadas y las instrucciones de Configuración → Agente IA. **Nunca envía:** deja un borrador que una persona revisa, edita y envía. Si "Dejar un borrador listo" está activo, el borrador se genera solo cuando un huésped escribe y el inbox está abierto.
 - **Guía de cada casa** (`bnb.guias`): dirección, acceso, wifi, horarios, reglas, recomendaciones y notas internas para el agente. Se copia de Hospitable (lo mismo que se publica en Airbnb) con el botón "Traer de Hospitable"; `bnb.guia_desde_hospitable` solo llena los campos vacíos, así que lo que el equipo edita no se pierde. El agente solo comparte el acceso si la llegada es en 2 días o menos.
 - **Respuestas guardadas** (`bnb.plantillas`): se insertan desde el inbox con variables como `{huesped}`, `{casa}`, `{llegada}`, `{wifi_clave}`.
-- **Mensajes automáticos** (`bnb.automatizaciones`): se configuran y se ven en vista previa, pero **están apagados**: mientras se use Hospitable, los envía Hospitable. Se encienden al migrar a Beds24 (parámetro `mensajes_automaticos.activos`); los envía la tarea programada.
+- **Mensajes automáticos** (`bnb.automatizaciones`): agrupados como en Hospitable (al reservar, antes de la llegada, durante la estadía, después de la salida). Las 13 reglas que BNB usa en Hospitable están copiadas con su versión en inglés (`cuerpo`) y en español (`cuerpo_es`), sus casas y su momento de envío; las variables de Hospitable (`%guest_first_name%`, `%check_in%`…) se convirtieron a las de Propertia. Las respuestas a preguntas detectadas por IA y a consultas están en Respuestas guardadas, en los dos idiomas.
+  Al encender los automáticos falta que `bnb-mensajes` elija `cuerpo_es` para los huéspedes en español (hoy solo la vista previa lo hace).
+  Configuración: se configuran y se ven en vista previa, pero **están apagados**: mientras se use Hospitable, los envía Hospitable. Se encienden al migrar a Beds24 (parámetro `mensajes_automaticos.activos`); los envía la tarea programada.
 - **Reseñas** (`bnb.resenas`): se traen de Hospitable con un botón, el agente propone una respuesta y se publica por Hospitable. La ruta de la API para responder reseñas está por confirmar con la primera respuesta real.
 
 ## Tareas programadas
@@ -106,3 +108,9 @@ Una vez contabilizada, una reserva conserva monto, comisión, moneda, fecha de l
 Usa pg_cron y pg_net. Las funciones reconocen la llamada por el encabezado `x-cron-secreto`, generado al correr la migración y guardado en `bnb.integraciones` (clave `cron_mensajes`); no queda escrito en las tareas.
 
 **Para activarla:** Supabase → SQL Editor → pegar el archivo completo → Run. Para detenerla: `select cron.unschedule('bnb-mensajes'); select cron.unschedule('bnb-reservas');`. Para ver cómo van: `select * from cron.job_run_details order by start_time desc limit 20;` y `select * from net._http_response order by created desc limit 20;`.
+
+## Calendario, precios y métricas
+
+- **Calendario** (`/calendario`): todas las casas en un mes, con las reservas de mediodía a mediodía como en Hospitable, los bloqueos y el precio de cada noche libre. Los precios, la disponibilidad y la estadía mínima se traen del calendario de Hospitable al sincronizar (`bnb.tarifas`, de 30 días atrás a un año adelante).
+- **Precios** (pestaña del calendario): reglas por casa en `bnb.precios` (precio base, mínimo, máximo, recargo de fin de semana, temporadas y descuento de última hora) y una tabla de los próximos 60 días con el precio de Hospitable frente al sugerido. Mientras Hospitable esté conectado, el precio que ven los huéspedes es el de Hospitable; estas reglas son las que se aplicarán con Beds24.
+- **Métricas** (`/metricas`): los mismos indicadores del tablero de Hospitable (ingreso neto, reservas, tarifa promedio, ocupación, estadía media, cancelación, calificación de reseñas, comisiones, reservas por canal y ocupación en el tiempo), filtrables por periodo, casa, canal y moneda, y comparados con el periodo anterior. Usa `bnb.metricas_periodo`.

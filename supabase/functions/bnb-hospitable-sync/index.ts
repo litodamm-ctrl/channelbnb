@@ -3,7 +3,7 @@
 // Acciones (POST JSON, con el JWT de un miembro de BNB):
 //   { "accion": "conectar", "token": "<token de acceso personal de Hospitable>" }  -> solo admin
 //   { "accion": "estado" }
-//   { "accion": "sincronizar" }  -> trae la TRM, propiedades y reservas (un año atrás y un año adelante)
+//   { "accion": "sincronizar" }  -> trae la TRM, propiedades, reservas (un año atrás y un año adelante) y el calendario de precios
 //   { "accion": "trm" }          -> solo carga la TRM oficial
 //
 // Lee y escribe con conexión directa a Postgres (SUPABASE_DB_URL).
@@ -103,6 +103,58 @@ function fechaBogota(v: unknown): string | null {
   if (!v) return null;
   const d = new Date(String(v));
   return Number.isNaN(d.getTime()) ? null : diaBogota.format(d);
+}
+
+// Calendario de precios por noche: precio, disponibilidad y estadía mínima de cada casa (hoy - 30 días a + 365)
+async function sincronizarTarifas(sql: Sql, token: string, casas: { id: string; hospitable_property_id: string }[]) {
+  const hoy = new Date();
+  const desde = new Date(hoy.getTime() - 30 * 86_400_000).toISOString().slice(0, 10);
+  const hasta = new Date(hoy.getTime() + 365 * 86_400_000).toISOString().slice(0, 10);
+  const ahora = new Date().toISOString();
+
+  const porCasa = await Promise.all(
+    casas.map(async (casa) => {
+      const c = await getH(token, `/properties/${casa.hospitable_property_id}/calendar`, [
+        ["start_date", desde],
+        ["end_date", hasta],
+      ]);
+      return { casa, dias: Array.isArray(c.data?.days) ? c.data.days : [] };
+    })
+  );
+
+  const filas: Record<string, unknown>[] = [];
+  for (const { casa, dias } of porCasa) {
+    for (const d of dias) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(d.date ?? ""))) continue;
+      filas.push({
+        propiedad_id: casa.id,
+        fecha: d.date,
+        precio: d.price?.amount != null ? pesos(Number(d.price.amount)) : null,
+        moneda: d.price?.currency ? String(d.price.currency).toUpperCase() : null,
+        disponible: d.status?.available !== false,
+        motivo: d.status?.available === false ? (d.status?.reason ?? null) : null,
+        reserva_externa: d.reservation_id ? String(d.reservation_id) : null,
+        min_noches: d.min_stay ?? null,
+        cerrado_llegada: Boolean(d.closed_for_checkin),
+        cerrado_salida: Boolean(d.closed_for_checkout),
+        sincronizado_en: ahora,
+      });
+    }
+  }
+
+  await sql.begin(async (tx) => {
+    for (let i = 0; i < filas.length; i += 200) {
+      await tx`
+        insert into bnb.tarifas ${tx(filas.slice(i, i + 200) as any)}
+        on conflict (propiedad_id, fecha) do update set
+          precio = excluded.precio, moneda = excluded.moneda, disponible = excluded.disponible,
+          motivo = excluded.motivo, reserva_externa = excluded.reserva_externa, min_noches = excluded.min_noches,
+          cerrado_llegada = excluded.cerrado_llegada, cerrado_salida = excluded.cerrado_salida,
+          sincronizado_en = excluded.sincronizado_en`;
+    }
+    await tx`delete from bnb.tarifas where fecha < current_date - 60`;
+  });
+  return filas.length;
 }
 
 // TRM oficial (Superintendencia Financiera) desde datos.gov.co; trae lo que falte desde 2025
@@ -255,10 +307,21 @@ async function sincronizar(sql: Sql) {
   });
   const recibidas = unicas.length;
 
+  // El calendario de precios alimenta la página Calendario; si falla, la sincronización de reservas sigue valiendo
+  let tarifas = 0;
+  let tarifasError: string | null = null;
+  try {
+    tarifas = await sincronizarTarifas(sql, token, casas as any);
+  } catch (e) {
+    tarifasError = e instanceof Error ? e.message : String(e);
+  }
+
   await guardar(sql, "hospitable_ultima_sync", { fecha: inicio });
   const asignadas = new Set(casas.map((c: any) => c.hospitable_property_id));
   return {
     reservas_recibidas: recibidas,
+    tarifas_recibidas: tarifas,
+    tarifas_error: tarifasError,
     casas_sincronizadas: casas.length,
     propiedades_sin_asignar: lista.filter((p) => !asignadas.has(p.id)),
     sincronizado_en: inicio,
