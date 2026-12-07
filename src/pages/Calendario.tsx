@@ -1,17 +1,17 @@
 import { useMemo, useState, type CSSProperties, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { datosDe, useConsulta, useSesion } from "../lib/sesion";
-import { mensajeError, supabase } from "../lib/supabase";
+import { invocar, mensajeError, supabase } from "../lib/supabase";
 import { colorFachada, deISO, dinero, fecha, fechaHora, hoyISO, inicioMes, nombreMes, sumarDias, sumarMeses } from "../lib/formato";
-import type { PrecioCasa, Reserva, Tarifa } from "../lib/tipos";
+import type { HuecoAjuste, PrecioCasa, Reserva, Tarifa } from "../lib/tipos";
 import { Aviso, Campo, Cargando, EncabezadoPagina, Modal, Pestanas, Seccion, SelectorMes, Vacio, useAvisar } from "../components/ui";
 import { AvisoSinFuente, FormReservaManual, ListaReservas, ModalReserva, useAccionesReservas } from "../components/Reservas";
 
 // Calendarios: reemplaza la antigua página Reservas. Todas las casas en un mes (como el calendario de Hospitable),
 // la lista de reservas con su estado contable y las reglas de precio. Cada casa abre su propio calendario.
 
-type Vista = "casas" | "lista" | "precios";
-const VISTAS: Vista[] = ["casas", "lista", "precios"];
+type Vista = "casas" | "lista" | "precios" | "huecos";
+const VISTAS: Vista[] = ["casas", "lista", "precios", "huecos"];
 
 const DIAS_CORTOS = ["D", "L", "M", "M", "J", "V", "S"];
 
@@ -80,6 +80,7 @@ export default function Calendario() {
           { valor: "casas", etiqueta: "Todas las casas" },
           { valor: "lista", etiqueta: "Lista de reservas" },
           { valor: "precios", etiqueta: "Precios" },
+          { valor: "huecos", etiqueta: "Noches sueltas" },
         ]}
       />
       {vista === "casas" && <Ocupacion mes={mes} onMes={(m) => cambiar({ mes: m })} version={version} />}
@@ -95,6 +96,7 @@ export default function Calendario() {
         </div>
       )}
       {vista === "precios" && <Precios casaInicial={params.get("casa")} />}
+      {vista === "huecos" && <NochesSueltas />}
 
       <Modal titulo="Registrar reserva manual" abierto={manual} onCerrar={() => setManual(false)}>
         <FormReservaManual
@@ -530,6 +532,142 @@ function Precios({ casaInicial }: { casaInicial: string | null }) {
           )}
         </Seccion>
       </div>
+    </div>
+  );
+}
+
+// ---------- Noches sueltas ----------
+// La función bnb-huecos revisa cada hora los próximos 90 días: si entre dos reservas queda un hueco más corto que la
+// estadía mínima, la baja en Hospitable al tamaño del hueco, y la devuelve cuando el hueco deja de existir.
+
+const ESTADO_HUECO: Record<HuecoAjuste["estado"], string> = {
+  aplicado: "Abierta",
+  no_aplicado: "Hospitable no la aplicó",
+  restaurado: "Devuelta",
+  cambiado_afuera: "Cambiada a mano en Hospitable",
+};
+
+function NochesSueltas() {
+  const { catalogos, puede } = useSesion();
+  const avisar = useAvisar();
+  const [ocupado, setOcupado] = useState(false);
+  const admin = puede("admin");
+  const hoy = hoyISO();
+  const nombreCasa = new Map(catalogos.propiedades.map((p) => [p.id, p.nombre]));
+
+  const { datos, cargando, recargar } = useConsulta(async () => {
+    const [a, c] = await Promise.all([
+      supabase.from("huecos_ajustes").select("*").gte("fecha", hoy).order("fecha").limit(300),
+      supabase.from("parametros").select("valor").eq("clave", "huecos").maybeSingle(),
+    ]);
+    const ajustes = datosDe(a) as HuecoAjuste[];
+    const fechas = [...new Set(ajustes.map((x) => x.fecha))];
+    const t = fechas.length
+      ? datosDe(await supabase.from("tarifas").select("propiedad_id, fecha, disponible").in("fecha", fechas)) as Pick<Tarifa, "propiedad_id" | "fecha" | "disponible">[]
+      : [];
+    const libre = new Map(t.map((x) => [`${x.propiedad_id}|${x.fecha}`, x.disponible]));
+    const cfg = ((datosDe(c) as { valor: { activo?: boolean; dias?: number } } | null)?.valor ?? {}) as { activo?: boolean; dias?: number };
+    return { ajustes, libre, cfg };
+  }, []);
+
+  const activo = datos?.cfg.activo !== false;
+  const dias = datos?.cfg.dias ?? 90;
+
+  async function revisar() {
+    setOcupado(true);
+    try {
+      const r = await invocar<{ ajustadas?: unknown[]; restauradas?: unknown[]; no_aplicadas?: unknown[]; errores?: string[]; huecos?: number }>("bnb-huecos", { accion: "revisar" });
+      const partes = [`${r.huecos ?? 0} huecos`, `${r.ajustadas?.length ?? 0} noches abiertas`, `${r.restauradas?.length ?? 0} devueltas`];
+      if (r.no_aplicadas?.length) partes.push(`${r.no_aplicadas.length} sin aplicar`);
+      avisar(`Revisión lista: ${partes.join(", ")}`, r.errores?.length ? "error" : undefined);
+      if (r.errores?.length) avisar(r.errores.join(" · "), "error");
+      recargar();
+    } catch (e) {
+      avisar(mensajeError(e), "error");
+    } finally {
+      setOcupado(false);
+    }
+  }
+
+  async function pausar(nuevo: boolean) {
+    const { error } = await supabase.rpc("guardar_parametro", { p_clave: "huecos", p_valor: { ...(datos?.cfg ?? {}), activo: nuevo, dias } });
+    if (error) return avisar(mensajeError(error), "error");
+    avisar(nuevo ? "Ajuste de noches sueltas encendido" : "Ajuste de noches sueltas en pausa");
+    recargar();
+  }
+
+  const lista = datos?.ajustes ?? [];
+  const abiertas = lista.filter((x) => x.estado === "aplicado");
+
+  return (
+    <div className="space-y-4">
+      <Aviso tipo="info">
+        Cada hora Propertia revisa los próximos {dias} días. Si entre dos reservas queda un hueco más corto que la estadía mínima, nadie lo puede
+        reservar: Propertia baja la estadía mínima de esas noches al tamaño del hueco en Hospitable, que la pasa a Airbnb y Booking. Cuando el hueco
+        deja de existir, devuelve la estadía mínima que tenía. Si alguien la cambia a mano en Hospitable, Propertia ya no la toca.
+      </Aviso>
+      {!activo && <Aviso tipo="error">El ajuste está en pausa: los huecos nuevos no se abren.</Aviso>}
+
+      <Seccion
+        titulo={`Noches abiertas (${abiertas.length})`}
+        acciones={
+          admin && (
+            <div className="flex gap-2">
+              <button className="btn btn-secundario py-1.5 text-sm" onClick={() => pausar(!activo)} disabled={!datos}>
+                {activo ? "Pausar" : "Encender"}
+              </button>
+              {activo && (
+                <button className="btn btn-primario py-1.5 text-sm" onClick={revisar} disabled={ocupado}>
+                  {ocupado ? "Revisando…" : "Revisar ahora"}
+                </button>
+              )}
+            </div>
+          )
+        }
+      >
+        {cargando && !datos ? (
+          <Cargando />
+        ) : !lista.length ? (
+          <Vacio>No hay noches sueltas en los próximos {dias} días.</Vacio>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="tabla">
+              <thead>
+                <tr>
+                  <th>Noche</th>
+                  <th>Casa</th>
+                  <th>Hueco</th>
+                  <th>Estadía mínima</th>
+                  <th>Estado</th>
+                  <th>Actualizado</th>
+                </tr>
+              </thead>
+              <tbody>
+                {lista.map((x) => {
+                  const reservada = x.estado === "aplicado" && datos?.libre.get(`${x.propiedad_id}|${x.fecha}`) === false;
+                  return (
+                    <tr key={x.id}>
+                      <td className="whitespace-nowrap">{fecha(x.fecha, true)}</td>
+                      <td>{nombreCasa.get(x.propiedad_id) ?? "Casa"}</td>
+                      <td className="whitespace-nowrap">
+                        {x.hueco_noches} {x.hueco_noches === 1 ? "noche" : "noches"} desde {fecha(x.hueco_desde)}
+                      </td>
+                      <td className="whitespace-nowrap">
+                        {x.estado === "restaurado" ? `${x.min_nuevo} → ${x.min_original}` : `${x.min_original} → ${x.min_nuevo}`}
+                      </td>
+                      <td>
+                        {reservada ? "Reservada" : ESTADO_HUECO[x.estado]}
+                        {x.detalle && <span className="block text-xs text-gris">{x.detalle}</span>}
+                      </td>
+                      <td className="whitespace-nowrap text-sm text-gris">{fechaHora(x.actualizado_en)}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Seccion>
     </div>
   );
 }

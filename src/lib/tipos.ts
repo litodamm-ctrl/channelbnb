@@ -197,6 +197,21 @@ export interface Automatizacion {
   origen: string | null;
 }
 
+// Noche cuya estadía mínima Propertia bajó en Hospitable para que un hueco se pueda reservar
+export interface HuecoAjuste {
+  id: string;
+  propiedad_id: string;
+  fecha: string;
+  min_original: number;
+  min_nuevo: number;
+  hueco_desde: string;
+  hueco_noches: number;
+  estado: "aplicado" | "no_aplicado" | "restaurado" | "cambiado_afuera";
+  detalle: string | null;
+  ajustado_en: string;
+  actualizado_en: string;
+}
+
 // Reseña que el anfitrión deja al huésped de Airbnb (reglas copiadas de Hospitable)
 export interface ReglaResena {
   id: string;

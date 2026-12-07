@@ -51,6 +51,7 @@ supabase/
   functions/bnb-hospitable-sync/   Casas y reservas desde Hospitable
   functions/bnb-beds24-sync/       Sincronización con Beds24
   functions/bnb-mensajes/          Inbox, agente de IA y reseñas
+  functions/bnb-huecos/            Noches sueltas: estadía mínima de los huecos entre reservas
 ```
 
 ## Pendiente
@@ -101,14 +102,19 @@ Una vez contabilizada, una reserva conserva monto, comisión, moneda, fecha de l
 
 ## Tareas programadas
 
-`supabase/migrations/20261206000200_bnb_tareas_programadas.sql` deja corriendo en el servidor:
+Activas desde el 7 de diciembre de 2026 (pg_cron encendido con `supabase/migrations/20261206000200_bnb_tareas_programadas.sql`):
 
-- **Cada 5 minutos:** mensajes nuevos de Hospitable, borradores del agente y, si se encienden, mensajes automáticos. Las reseñas se traen una vez por hora.
-- **Cada hora (minuto 17):** casas y reservas desde Hospitable.
+- **Cada 5 minutos (`bnb-mensajes`):** mensajes nuevos de Hospitable, borradores del agente para los mensajes nuevos de huéspedes (aunque nadie tenga el inbox abierto) y, si se encienden, mensajes automáticos. Las reseñas se traen una vez por hora.
+- **Cada hora, minuto 17 (`bnb-reservas`):** casas, reservas y calendario desde Hospitable.
+- **Cada hora, minuto 47 (`bnb-huecos`):** noches sueltas (ver abajo).
 
 Usa pg_cron y pg_net. Las funciones reconocen la llamada por el encabezado `x-cron-secreto`, generado al correr la migración y guardado en `bnb.integraciones` (clave `cron_mensajes`); no queda escrito en las tareas.
 
-**Para activarla:** Supabase → SQL Editor → pegar el archivo completo → Run. Para detenerla: `select cron.unschedule('bnb-mensajes'); select cron.unschedule('bnb-reservas');`. Para ver cómo van: `select * from cron.job_run_details order by start_time desc limit 20;` y `select * from net._http_response order by created desc limit 20;`.
+Para detenerlas: `select cron.unschedule('bnb-mensajes'); select cron.unschedule('bnb-reservas'); select cron.unschedule('bnb-huecos');`. Para ver cómo van: `select * from cron.job_run_details order by start_time desc limit 20;` y `select * from net._http_response order by created desc limit 20;`.
+
+## Noches sueltas
+
+Función `bnb-huecos` (cada hora y con "Revisar ahora" en Calendarios → Noches sueltas). Revisa los próximos 90 días de cada casa en Hospitable: si entre dos reservas o bloqueos queda un hueco más corto que la estadía mínima de su primera noche, baja la estadía mínima de esas noches al tamaño del hueco (`PUT /properties/{uuid}/calendar` solo con `date` y `min_stay`) y comprueba en Hospitable que quedó. Hospitable la pasa a Airbnb y Booking. Cada noche cambiada queda en `bnb.huecos_ajustes` con la estadía mínima original: cuando el hueco deja de existir (por ejemplo, se cancela la reserva de al lado) la devuelve, y si alguien la cambió a mano en Hospitable ya no la toca. No cambia precios. Se pausa desde la misma pestaña (`bnb.parametros('huecos')`). La estadía mínima dinámica de Hospitable está apagada en las casas; si se enciende, revisar que no choquen.
 
 ## Calendario, precios y métricas
 
