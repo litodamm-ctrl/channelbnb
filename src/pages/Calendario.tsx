@@ -577,9 +577,9 @@ function NochesSueltas() {
     setOcupado(true);
     try {
       const r = await invocar<{ ajustadas?: unknown[]; restauradas?: unknown[]; no_aplicadas?: unknown[]; errores?: string[]; huecos?: number }>("bnb-huecos", { accion: "revisar" });
-      const partes = [`${r.huecos ?? 0} huecos`, `${r.ajustadas?.length ?? 0} noches abiertas`, `${r.restauradas?.length ?? 0} devueltas`];
-      if (r.no_aplicadas?.length) partes.push(`${r.no_aplicadas.length} sin aplicar`);
-      avisar(`Revisión lista: ${partes.join(", ")}`, r.errores?.length ? "error" : undefined);
+      const cambios = [`${r.ajustadas?.length ?? 0} noches abiertas ahora`, `${r.restauradas?.length ?? 0} devueltas`];
+      if (r.no_aplicadas?.length) cambios.push(`${r.no_aplicadas.length} sin aplicar`);
+      avisar(`Revisión lista: ${r.huecos ?? 0} huecos en el calendario; en esta revisión, ${cambios.join(", ")}`, r.errores?.length ? "error" : undefined);
       if (r.errores?.length) avisar(r.errores.join(" · "), "error");
       recargar();
     } catch (e) {
