@@ -266,7 +266,7 @@ function Tile({
   return (
     <div className="rounded-lg border border-linea bg-white p-4" title={ayuda}>
       <p className="text-sm text-gris">{titulo}</p>
-      <p className="mt-1 font-display text-2xl font-semibold tabular-nums">{valor}</p>
+      <p className="mt-1 break-words font-display text-xl font-semibold tabular-nums sm:text-2xl lg:text-xl 2xl:text-2xl">{valor}</p>
       <p className="mt-1 text-xs">
         {hayDelta && Math.abs(delta) >= 0.05 ? (
           <span className={bueno ? "text-entrada" : "text-salida"}>
