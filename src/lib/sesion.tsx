@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Session } from "@supabase/supabase-js";
 import { mensajeError, supabase } from "./supabase";
 import type { CentroCosto, Cuenta, CuentaDinero, Miembro, Propiedad, Rol, Tercero } from "./tipos";
@@ -57,15 +57,22 @@ export function ProveedorSesion({ children }: { children: ReactNode }) {
     });
   }, []);
 
+  // Usuario que ya está cargado: Supabase vuelve a avisar SIGNED_IN cada vez que la pestaña recupera el foco,
+  // y recargar en ese momento desmontaba toda la app (se cerraban los formularios y se perdía lo escrito).
+  const usuarioCargado = useRef<string | null>(null);
+
   const cargarMiembro = useCallback(
     async (s: Session | null) => {
       setError(null);
       if (!s) {
+        usuarioCargado.current = null;
         setMiembro(null);
         setCatalogos(vacios);
         setCargando(false);
         return;
       }
+      if (usuarioCargado.current === s.user.id) return;
+      usuarioCargado.current = s.user.id;
       setCargando(true);
       try {
         const { data, error: e } = await supabase
@@ -77,6 +84,7 @@ export function ProveedorSesion({ children }: { children: ReactNode }) {
         setMiembro((data as Miembro) ?? null);
         if (data?.activo) await recargarCatalogos();
       } catch (e) {
+        usuarioCargado.current = null;
         setError(mensajeError(e));
         setMiembro(null);
       } finally {
