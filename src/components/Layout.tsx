@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { NavLink, Outlet } from "react-router-dom";
 import { useSesion } from "../lib/sesion";
+import { useInstalar } from "../lib/instalar";
 
 // Primero la operación, en el orden de Hospitable; después la contabilidad
 const NAV = [
@@ -29,6 +30,7 @@ function Icono({ d }: { d: string }) {
 export default function Layout() {
   const { miembro, sesion, salir } = useSesion();
   const [abierto, setAbierto] = useState(false);
+  const { disponible: puedeInstalar, instalar } = useInstalar();
 
   const enlaces = (
     <nav className="flex flex-col gap-0.5" aria-label="Principal">
@@ -53,6 +55,17 @@ export default function Layout() {
 
   const pie = (
     <div className="border-t border-white/15 pt-4 text-sm text-white/80">
+      {puedeInstalar && (
+        <button
+          onClick={instalar}
+          className="mb-4 flex w-full items-center gap-3 rounded-md bg-white/10 px-3 py-2 text-left font-medium text-white hover:bg-white/15"
+        >
+          <svg width="20" height="20" viewBox="0 0 22 22" aria-hidden="true" className="shrink-0">
+            <path d="M11 3v10M7 9l4 4 4-4M4 15v3h14v-3" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+          Instalar Propertia en este equipo
+        </button>
+      )}
       <p className="font-medium text-white">{miembro?.nombre}</p>
       <p className="text-white/60">{ROL[miembro?.rol ?? ""] ?? ""}</p>
       <p className="truncate text-white/60" title={sesion?.user.email ?? ""}>{sesion?.user.email}</p>
