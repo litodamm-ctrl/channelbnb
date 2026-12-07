@@ -197,6 +197,20 @@ export interface Automatizacion {
   origen: string | null;
 }
 
+// Reseña que el anfitrión deja al huésped de Airbnb (reglas copiadas de Hospitable)
+export interface ReglaResena {
+  id: string;
+  nombre: string;
+  cuerpo: string;
+  dias: number;
+  hora: string;
+  calificacion: number;
+  propiedades: string[] | null;
+  activa: boolean;
+  orden: number;
+  origen: string | null;
+}
+
 export interface Resena {
   id: string;
   hospitable_id: string;

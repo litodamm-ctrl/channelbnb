@@ -97,6 +97,7 @@ Una vez contabilizada, una reserva conserva monto, comisión, moneda, fecha de l
   Al encender los automáticos falta que `bnb-mensajes` elija `cuerpo_es` para los huéspedes en español (hoy solo la vista previa lo hace).
   Configuración: se configuran y se ven en vista previa, pero **están apagados**: mientras se use Hospitable, los envía Hospitable. Se encienden al migrar a Beds24 (parámetro `mensajes_automaticos.activos`); los envía la tarea programada.
 - **Reseñas** (`bnb.resenas`): se traen de Hospitable con un botón, el agente propone una respuesta y se publica por Hospitable. La ruta de la API para responder reseñas está por confirmar con la primera respuesta real.
+- **Reseñas al huésped** (`bnb.reglas_resena`): las 7 review rules activas de Hospitable, copiadas (5 estrellas, 3 días después de la salida, solo Airbnb, una plantilla al azar por reserva; `%listing_type%` quedó como "home"). `bnb.resenas_programadas` muestra cuál le toca a cada reserva en los próximos 7 días. Propertia no las publica: la API pública de Hospitable no tiene ruta para reseñar huéspedes, así que las sigue publicando Hospitable y editar aquí no cambia lo que sale allá. Booking.com y Vrbo no dejan calificar al huésped.
 
 ## Tareas programadas
 

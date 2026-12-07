@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { datosDe, useConsulta, useSesion } from "../lib/sesion";
 import { invocarMensajes, mensajeError, supabase } from "../lib/supabase";
 import { NOMBRE_CANAL, fecha, fechaHora } from "../lib/formato";
-import type { Automatizacion, Guia, Plantilla, Resena } from "../lib/tipos";
+import type { Automatizacion, Guia, Plantilla, ReglaResena, Resena } from "../lib/tipos";
 import { Aviso, Campo, Cargando, EncabezadoPagina, Modal, Pestanas, Seccion, Vacio, useAvisar } from "../components/ui";
 
 type Vista = "guias" | "respuestas" | "automaticos" | "resenas";
@@ -614,6 +614,287 @@ function Estrellas({ valor }: { valor: number | null }) {
 }
 
 function Resenas() {
+  return (
+    <div className="space-y-6">
+      <ResenasAlHuesped />
+      <ResenasRecibidas />
+    </div>
+  );
+}
+
+// ---------- Reseñas al huésped (automáticas, como las review rules de Hospitable) ----------
+
+interface ResenaProgramada {
+  reserva_id: string;
+  huesped: string | null;
+  propiedad: string;
+  check_out: string;
+  programado_en: string;
+  regla_id: string;
+  regla: string;
+  calificacion: number;
+  texto: string;
+}
+
+function describirRegla(g: ReglaResena) {
+  return `${g.dias} ${g.dias === 1 ? "día" : "días"} después de la salida, ${g.hora.slice(0, 5)}`;
+}
+
+function ResenasAlHuesped() {
+  const { puede, catalogos } = useSesion();
+  const avisar = useAvisar();
+  const [editando, setEditando] = useState<Partial<ReglaResena> | null>(null);
+  const [viendo, setViendo] = useState<ResenaProgramada | null>(null);
+  const nombreCasa = new Map(catalogos.propiedades.map((p) => [p.id, p.nombre]));
+
+  const { datos, cargando, recargar } = useConsulta(async () => {
+    const [g, p] = await Promise.all([
+      supabase.from("reglas_resena").select("*").order("orden").order("creado_en"),
+      supabase.rpc("resenas_programadas", {
+        p_desde: new Date().toISOString(),
+        p_hasta: new Date(Date.now() + 7 * 86_400_000).toISOString(),
+      }),
+    ]);
+    return { reglas: datosDe(g) as ReglaResena[], programadas: datosDe(p) as ResenaProgramada[] };
+  }, []);
+
+  const activas = datos?.reglas.filter((g) => g.activa) ?? [];
+
+  return (
+    <div className="space-y-6">
+      <Aviso tipo="info">
+        Hospitable reseña a cada huésped de Airbnb {activas[0]?.dias ?? 3} días después de la salida, con {activas[0]?.calificacion ?? 5} estrellas y una de estas plantillas al azar. Aquí quedan copiadas, pero las sigue publicando Hospitable:
+        su API no deja reseñar huéspedes desde otra aplicación, así que lo que cambies aquí no cambia lo que se publica. Si a un huésped no se le
+        deben dejar 5 estrellas, cámbialo en Hospitable antes de esa fecha. Booking.com y Vrbo no permiten calificar al huésped.
+      </Aviso>
+
+      <Seccion
+        titulo="Reseñas al huésped"
+        acciones={
+          puede("admin") && (
+            <button
+              className="btn btn-primario py-1.5 text-sm"
+              onClick={() => setEditando({ nombre: "", dias: 3, hora: "11:00", calificacion: 5, cuerpo: "", propiedades: null, activa: true })}
+            >
+              Nueva plantilla
+            </button>
+          )
+        }
+      >
+        {cargando && !datos ? (
+          <Cargando />
+        ) : !datos?.reglas.length ? (
+          <Vacio>No hay plantillas de reseña.</Vacio>
+        ) : (
+          <ul className="divide-y divide-linea">
+            {datos.reglas.map((g) => (
+              <li key={g.id} className="flex flex-wrap items-start gap-3 px-4 py-3">
+                <div className="min-w-0 flex-1">
+                  <p className="font-medium">
+                    {g.nombre}
+                    {!g.activa && <span className="ml-2 text-sm font-normal text-gris">(apagada)</span>}
+                  </p>
+                  <p className="text-sm text-gris">
+                    {describirRegla(g)}, <Estrellas valor={g.calificacion} />, solo Airbnb
+                    {g.propiedades
+                      ? g.propiedades.length
+                        ? `, ${g.propiedades.map((id) => nombreCasa.get(id) ?? "casa").join(", ")}`
+                        : ", ninguna casa asignada"
+                      : ""}
+                    {g.origen?.startsWith("hospitable:") ? ", copiado de Hospitable" : ""}
+                  </p>
+                  <p className="mt-1 line-clamp-2 whitespace-pre-wrap text-sm">{g.cuerpo}</p>
+                </div>
+                {puede("admin") && (
+                  <button className="text-sm font-medium text-puerta hover:underline" onClick={() => setEditando(g)}>
+                    Editar
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </Seccion>
+
+      <Seccion titulo="Reseñas al huésped en los próximos 7 días">
+        <p className="px-4 pt-3 text-sm text-gris">
+          Reservas de Airbnb confirmadas y la plantilla que les tocaría. Toca una fila para ver la reseña con los datos del huésped.
+        </p>
+        {cargando && !datos ? (
+          <Cargando />
+        ) : !datos?.programadas.length ? (
+          <Vacio>Ninguna reseña al huésped en los próximos 7 días.</Vacio>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="tabla mt-2">
+              <thead>
+                <tr>
+                  <th>Cuándo</th>
+                  <th>Huésped</th>
+                  <th>Casa</th>
+                  <th>Salida</th>
+                  <th>Plantilla</th>
+                </tr>
+              </thead>
+              <tbody>
+                {datos.programadas.map((p) => (
+                  <tr key={p.reserva_id} className="cursor-pointer hover:bg-[#f8f9fa]" onClick={() => setViendo(p)}>
+                    <td className="whitespace-nowrap">{fechaHora(p.programado_en)}</td>
+                    <td>{p.huesped ?? "Sin nombre"}</td>
+                    <td>{p.propiedad}</td>
+                    <td className="whitespace-nowrap">{fecha(p.check_out)}</td>
+                    <td>{p.regla}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Seccion>
+
+      <Modal
+        titulo={editando?.id ? "Editar plantilla de reseña" : "Nueva plantilla de reseña"}
+        abierto={editando !== null}
+        onCerrar={() => setEditando(null)}
+        ancho="max-w-2xl"
+      >
+        {editando && (
+          <FormReglaResena
+            g={editando}
+            onListo={(texto) => {
+              setEditando(null);
+              avisar(texto);
+              recargar();
+            }}
+          />
+        )}
+      </Modal>
+      <Modal titulo={viendo ? `Reseña para ${viendo.huesped ?? "el huésped"}` : ""} abierto={viendo !== null} onCerrar={() => setViendo(null)}>
+        {viendo && (
+          <div className="space-y-2 text-sm">
+            <Estrellas valor={viendo.calificacion} />
+            <p className="whitespace-pre-wrap">{viendo.texto}</p>
+            <p className="text-gris">
+              {viendo.regla}, {viendo.propiedad}, {fechaHora(viendo.programado_en)}
+            </p>
+          </div>
+        )}
+      </Modal>
+    </div>
+  );
+}
+
+function FormReglaResena({ g, onListo }: { g: Partial<ReglaResena>; onListo: (texto: string) => void }) {
+  const [f, setF] = useState({
+    nombre: g.nombre ?? "",
+    dias: String(g.dias ?? 3),
+    hora: (g.hora ?? "11:00").slice(0, 5),
+    calificacion: String(g.calificacion ?? 5),
+    cuerpo: g.cuerpo ?? "",
+    casas: g.propiedades ?? null,
+    activa: g.activa ?? true,
+  });
+  const { catalogos } = useSesion();
+  const casasActivas = catalogos.propiedades.filter((p) => p.activa);
+  const [error, setError] = useState<string | null>(null);
+  const [guardando, setGuardando] = useState(false);
+
+  async function guardar(e: FormEvent) {
+    e.preventDefault();
+    setGuardando(true);
+    const fila = {
+      nombre: f.nombre.trim(),
+      dias: Math.max(1, Math.min(13, Number(f.dias) || 3)),
+      hora: f.hora || "11:00",
+      calificacion: Math.max(1, Math.min(5, Number(f.calificacion) || 5)),
+      cuerpo: f.cuerpo.trim(),
+      propiedades: f.casas,
+      activa: f.activa,
+      actualizado_en: new Date().toISOString(),
+    };
+    const { error: err } = g.id
+      ? await supabase.from("reglas_resena").update(fila).eq("id", g.id)
+      : await supabase.from("reglas_resena").insert(fila);
+    setGuardando(false);
+    if (err) return setError(mensajeError(err));
+    onListo("Plantilla de reseña guardada");
+  }
+
+  async function borrar() {
+    if (!g.id) return;
+    const { error: err } = await supabase.from("reglas_resena").delete().eq("id", g.id);
+    if (err) return setError(mensajeError(err));
+    onListo("Plantilla de reseña borrada");
+  }
+
+  return (
+    <form onSubmit={guardar} className="space-y-3">
+      {error && <Aviso tipo="error">{error}</Aviso>}
+      <Campo etiqueta="Nombre">
+        <input className="campo" value={f.nombre} onChange={(e) => setF({ ...f, nombre: e.target.value })} required maxLength={120} />
+      </Campo>
+      <div className="grid gap-3 sm:grid-cols-3">
+        <Campo etiqueta="Días después de la salida" ayuda="Airbnb deja reseñar hasta 14 días después.">
+          <input className="campo" type="number" min={1} max={13} value={f.dias} onChange={(e) => setF({ ...f, dias: e.target.value })} />
+        </Campo>
+        <Campo etiqueta="Hora (Colombia)">
+          <input className="campo" type="time" value={f.hora} onChange={(e) => setF({ ...f, hora: e.target.value })} />
+        </Campo>
+        <Campo etiqueta="Estrellas">
+          <select className="campo" value={f.calificacion} onChange={(e) => setF({ ...f, calificacion: e.target.value })}>
+            {[5, 4, 3, 2, 1].map((n) => (
+              <option key={n} value={n}>{n}</option>
+            ))}
+          </select>
+        </Campo>
+      </div>
+      <fieldset className="text-sm">
+        <legend className="mb-1 font-medium">Casas</legend>
+        <label className="mb-1 flex items-center gap-2">
+          <input type="checkbox" checked={f.casas === null} onChange={(e) => setF({ ...f, casas: e.target.checked ? null : [] })} />
+          Todas las casas
+        </label>
+        {f.casas !== null && (
+          <div className="flex flex-wrap gap-x-4 gap-y-1 pl-6">
+            {casasActivas.map((c) => (
+              <label key={c.id} className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={f.casas?.includes(c.id) ?? false}
+                  onChange={() =>
+                    setF({ ...f, casas: f.casas?.includes(c.id) ? f.casas.filter((x) => x !== c.id) : [...(f.casas ?? []), c.id] })
+                  }
+                />
+                {c.nombre}
+              </label>
+            ))}
+          </div>
+        )}
+      </fieldset>
+      <Campo etiqueta="Reseña" ayuda="Se publica en Airbnb en el perfil del huésped. Usa {huesped} para su nombre.">
+        <textarea className="campo min-h-32" value={f.cuerpo} onChange={(e) => setF({ ...f, cuerpo: e.target.value })} required maxLength={1000} />
+      </Campo>
+      <label className="flex items-center gap-2 text-sm">
+        <input type="checkbox" checked={f.activa} onChange={(e) => setF({ ...f, activa: e.target.checked })} />
+        Activa: entra en el sorteo de plantillas
+      </label>
+      <div className="flex items-center justify-between">
+        {g.id ? (
+          <button type="button" className="text-sm font-medium text-gris hover:text-salida" onClick={borrar}>
+            Borrar plantilla
+          </button>
+        ) : (
+          <span />
+        )}
+        <button className="btn btn-primario" disabled={guardando}>{guardando ? "Guardando…" : "Guardar"}</button>
+      </div>
+    </form>
+  );
+}
+
+// ---------- Reseñas que dejan los huéspedes ----------
+
+function ResenasRecibidas() {
   const { catalogos } = useSesion();
   const avisar = useAvisar();
   const [sincronizando, setSincronizando] = useState(false);
@@ -647,7 +928,7 @@ function Resenas() {
 
   return (
     <Seccion
-      titulo="Reseñas"
+      titulo="Reseñas de los huéspedes"
       acciones={
         <button className="btn btn-secundario py-1.5 text-sm" onClick={sincronizar} disabled={sincronizando}>
           {sincronizando ? "Trayendo…" : "Traer reseñas de Hospitable"}
