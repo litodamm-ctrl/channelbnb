@@ -85,6 +85,7 @@ export interface Reserva {
   trm: number | null; // tasa usada al contabilizar (1 para pesos)
   neto_cop: number | null; // cuenta por cobrar en pesos que dejó el asiento
   cobro_movimiento_id: string | null;
+  noches_cerradas_hospitable: string[]; // noches que Propertia cerró en Hospitable (reservas registradas a mano)
 }
 
 export interface Movimiento {

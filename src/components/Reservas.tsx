@@ -188,15 +188,43 @@ export function ModalReserva({ r, onCerrar, onCambio }: { r: Reserva | null; onC
     onCerrar();
   }
 
+  const cerradasHosp = r?.noches_cerradas_hospitable?.length ?? 0;
+
   async function eliminar() {
     if (!r) return;
     setOcupado(true);
+    // Primero se vuelven a abrir en Hospitable las noches que Propertia cerró; si falla, la reserva no se borra
+    let detalle = "";
+    if (cerradasHosp) {
+      try {
+        detalle = textoBloqueo(await cerrarEnHospitable(r.id, true));
+      } catch (e) {
+        setOcupado(false);
+        return avisar(`No se eliminó: Hospitable no volvió a abrir las noches (${mensajeError(e)}). Inténtalo de nuevo.`, "error");
+      }
+    }
     const { error } = await supabase.from("reservas").delete().eq("id", r.id);
     setOcupado(false);
     if (error) return avisar(mensajeError(error), "error");
-    avisar(r.estado === "bloqueo" ? "Bloqueo eliminado" : "Reserva eliminada");
+    const base = r.estado === "bloqueo" ? "Bloqueo eliminado" : "Reserva eliminada";
+    avisar(detalle ? `${base}: ${detalle}.` : base);
     onCambio?.();
     cerrar();
+  }
+
+  async function cerrarNoches() {
+    if (!r) return;
+    setOcupado(true);
+    try {
+      const x = await cerrarEnHospitable(r.id);
+      avisar(textoBloqueo(x) || "No había noches por cerrar");
+      onCambio?.();
+      cerrar();
+    } catch (e) {
+      avisar(mensajeError(e), "error");
+    } finally {
+      setOcupado(false);
+    }
   }
 
   return (
@@ -215,7 +243,8 @@ export function ModalReserva({ r, onCerrar, onCambio }: { r: Reserva | null; onC
           {modo === "eliminar" ? (
             <div className="mt-4 rounded-md border border-salida/30 bg-[#fbeeee] p-3 text-sm">
               <p className="font-medium">
-                ¿Eliminar {r.estado === "bloqueo" ? "este bloqueo" : `la reserva de ${r.huesped ?? "este huésped"}`}? Las noches quedan libres en Propertia.
+                ¿Eliminar {r.estado === "bloqueo" ? "este bloqueo" : `la reserva de ${r.huesped ?? "este huésped"}`}? Las noches quedan libres en Propertia
+                {cerradasHosp ? " y se vuelven a abrir en Airbnb y Booking a través de Hospitable" : ""}.
               </p>
               <div className="mt-2 flex gap-3">
                 <button className="btn btn-secundario py-1 text-sm text-salida" onClick={eliminar} disabled={ocupado}>
@@ -247,6 +276,11 @@ export function ModalReserva({ r, onCerrar, onCambio }: { r: Reserva | null; onC
                   <button className="font-medium text-puerta hover:underline" onClick={() => setModo("editar")}>
                     Editar
                   </button>
+                  {!cerradasHosp && r.estado !== "cancelada" && r.check_out > hoyISO() && (
+                    <button className="font-medium text-puerta hover:underline disabled:opacity-50" onClick={cerrarNoches} disabled={ocupado}>
+                      {ocupado ? "Cerrando…" : "Cerrar noches en Airbnb y Booking"}
+                    </button>
+                  )}
                   <button className="font-medium text-gris hover:text-salida" onClick={() => setModo("eliminar")}>
                     Eliminar
                   </button>
@@ -296,6 +330,14 @@ export function DetalleReserva({ r, casa }: { r: Reserva; casa: string }) {
     ["Contabilidad", estadoContable(r, inicio) || "No aplica"],
     ["Código de la plataforma", r.codigo_plataforma ?? ""],
     ["Origen", r.beds24_id ? `Beds24 #${r.beds24_id}` : r.hospitable_id ? "Hospitable" : "Registrada a mano"],
+    [
+      "Airbnb y Booking",
+      r.hospitable_id || r.beds24_id
+        ? ""
+        : r.noches_cerradas_hospitable?.length
+          ? `${nNoches(r.noches_cerradas_hospitable.length)} cerradas por Propertia en Hospitable`
+          : "Propertia no ha cerrado noches en Hospitable",
+    ],
   ];
   return (
     <div>
@@ -313,6 +355,31 @@ export function DetalleReserva({ r, casa }: { r: Reserva; casa: string }) {
       {r.notas && <p className="mt-3 rounded-md bg-fondo p-3 text-sm">{r.notas}</p>}
     </div>
   );
+}
+
+// Resultado de cerrar o abrir noches en Hospitable (acción bloqueo_hospitable)
+interface ResultadoBloqueo {
+  cerradas: string[];
+  ya_cerradas: string[];
+  abiertas: string[];
+  sin_confirmar: string[];
+  no_abiertas: string[];
+}
+
+const nNoches = (n: number) => `${n} ${n === 1 ? "noche" : "noches"}`;
+
+export function textoBloqueo(x: ResultadoBloqueo): string {
+  const partes: string[] = [];
+  if (x.cerradas.length) partes.push(`${nNoches(x.cerradas.length)} cerradas en Airbnb y Booking`);
+  if (x.abiertas.length) partes.push(`${nNoches(x.abiertas.length)} abiertas de nuevo en Airbnb y Booking`);
+  if (x.sin_confirmar.length) partes.push(`Hospitable recibió el cambio de ${nNoches(x.sin_confirmar.length)} pero aún no lo muestra; revisa en unos minutos`);
+  if (x.no_abiertas.length) partes.push(`${nNoches(x.no_abiertas.length)} siguen cerradas porque ya tienen otra reserva o cambiaron en Hospitable`);
+  if (!partes.length && x.ya_cerradas.length) partes.push("esas noches ya estaban cerradas en Hospitable");
+  return partes.join(". ");
+}
+
+export function cerrarEnHospitable(reservaId: string, liberar = false) {
+  return invocarHospitable<ResultadoBloqueo>({ accion: "bloqueo_hospitable", reserva_id: reservaId, liberar });
 }
 
 // Lee montos escritos a la colombiana o a la gringa: "1.250.000", "1.250.000,50", "1250000.5"
@@ -357,6 +424,9 @@ export function FormReservaManual({
   });
   const [error, setError] = useState<string | null>(null);
   const [guardando, setGuardando] = useState(false);
+  // Cerrar las noches en Hospitable (y así en Airbnb y Booking) al guardar
+  const previas = reserva?.noches_cerradas_hospitable?.length ?? 0;
+  const [cerrarHosp, setCerrarHosp] = useState(true);
   const cambiar = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
   const bloqueo = f.estado === "bloqueo";
   const noches = f.check_out > f.check_in ? Math.round((deISO(f.check_out).getTime() - deISO(f.check_in).getTime()) / 86_400_000) : 0;
@@ -419,12 +489,29 @@ export function FormReservaManual({
       email: f.email.trim() || null,
       notas: f.notas.trim() || null,
     };
-    const { error: err } = reserva
-      ? await supabase.from("reservas").update(fila).eq("id", reserva.id)
-      : await supabase.from("reservas").insert(fila);
+    const { data: guardada, error: err } = reserva
+      ? await supabase.from("reservas").update(fila).eq("id", reserva.id).select("id").single()
+      : await supabase.from("reservas").insert(fila).select("id").single();
+    if (err || !guardada) {
+      setGuardando(false);
+      return setError(mensajeError(err ?? new Error("No se pudo guardar")));
+    }
+    const base = reserva ? "Reserva actualizada" : bloqueo ? "Noches bloqueadas en Propertia" : "Reserva registrada";
+    const enlazada = Boolean(revision.datos && revision.datos.conDato > 0);
+    const aLaVenta = revision.datos?.aLaVenta ?? 0;
+    const tocaHospitable = enlazada && (cerrarHosp ? aLaVenta > 0 || previas > 0 : previas > 0);
+    if (tocaHospitable) {
+      try {
+        const x = await cerrarEnHospitable(guardada.id, !cerrarHosp);
+        const detalle = textoBloqueo(x);
+        avisar(detalle ? `${base}: ${detalle}.` : base);
+      } catch (e) {
+        avisar(`${base} en Propertia, pero Hospitable no hizo el cambio: ${mensajeError(e)}`, "error");
+      }
+    } else {
+      avisar(base);
+    }
     setGuardando(false);
-    if (err) return setError(mensajeError(err));
-    avisar(reserva ? "Reserva actualizada" : bloqueo ? "Noches bloqueadas en Propertia" : "Reserva registrada");
     onListo();
   }
 
@@ -467,12 +554,31 @@ export function FormReservaManual({
       {!cruces.length && revision.datos && revision.datos.conDato > 0 && (
         revision.datos.aLaVenta > 0 ? (
           <Aviso tipo="alerta">
-            {revision.datos.aLaVenta === revision.datos.conDato ? "Estas noches siguen" : `${revision.datos.aLaVenta} de estas noches siguen`} a la venta en Airbnb y
-            Booking. Registrarla aquí no las bloquea allá: bloquéalas en el{" "}
-            <a href="https://my.hospitable.com/calendar" target="_blank" rel="noreferrer" className="font-semibold underline">
-              calendario de Hospitable
-            </a>{" "}
-            para que nadie más las reserve.
+            <p>
+              {revision.datos.aLaVenta === revision.datos.conDato ? "Estas noches siguen" : `${revision.datos.aLaVenta} de estas noches siguen`} a la venta en Airbnb y
+              Booking.
+            </p>
+            <label className="mt-2 flex cursor-pointer items-start gap-2 font-medium text-tinta">
+              <input type="checkbox" className="mt-1" checked={cerrarHosp} onChange={(e) => setCerrarHosp(e.target.checked)} />
+              <span>Cerrarlas en Hospitable al guardar, para que nadie más las reserve en Airbnb ni Booking</span>
+            </label>
+            {!cerrarHosp && (
+              <p className="mt-1">
+                Si no las cierras aquí, ciérralas en el{" "}
+                <a href="https://my.hospitable.com/calendar" target="_blank" rel="noreferrer" className="font-semibold underline">
+                  calendario de Hospitable
+                </a>
+                .
+              </p>
+            )}
+          </Aviso>
+        ) : previas > 0 ? (
+          <Aviso tipo="ok">
+            <p>Propertia cerró estas noches en Hospitable para esta reserva.</p>
+            <label className="mt-2 flex cursor-pointer items-start gap-2 font-medium text-tinta">
+              <input type="checkbox" className="mt-1" checked={cerrarHosp} onChange={(e) => setCerrarHosp(e.target.checked)} />
+              <span>Mantenerlas cerradas en Airbnb y Booking</span>
+            </label>
           </Aviso>
         ) : (
           <Aviso tipo="ok">Estas noches ya están cerradas en Hospitable{casa ? ` para ${casa.nombre}` : ""}.</Aviso>

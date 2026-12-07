@@ -5,6 +5,9 @@
 //   { "accion": "estado" }
 //   { "accion": "sincronizar" }  -> trae la TRM, propiedades, reservas (un año atrás y un año adelante) y el calendario de precios
 //   { "accion": "trm" }          -> solo carga la TRM oficial
+//   { "accion": "bloqueo_hospitable", "reserva_id": "<uuid>", "liberar"?: true }  -> solo admin
+//        Cierra en Hospitable (y así en Airbnb y Booking) las noches libres de una reserva o bloqueo registrado en Propertia.
+//        Con "liberar" o si la reserva ya no ocupa noches, vuelve a abrir solo las noches que Propertia había cerrado.
 //
 // Lee y escribe con conexión directa a Postgres (SUPABASE_DB_URL).
 
@@ -125,36 +128,174 @@ async function sincronizarTarifas(sql: Sql, token: string, casas: { id: string; 
   const filas: Record<string, unknown>[] = [];
   for (const { casa, dias } of porCasa) {
     for (const d of dias) {
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(d.date ?? ""))) continue;
-      filas.push({
-        propiedad_id: casa.id,
-        fecha: d.date,
-        precio: d.price?.amount != null ? pesos(Number(d.price.amount)) : null,
-        moneda: d.price?.currency ? String(d.price.currency).toUpperCase() : null,
-        disponible: d.status?.available !== false,
-        motivo: d.status?.available === false ? (d.status?.reason ?? null) : null,
-        reserva_externa: d.reservation_id ? String(d.reservation_id) : null,
-        min_noches: d.min_stay ?? null,
-        cerrado_llegada: Boolean(d.closed_for_checkin),
-        cerrado_salida: Boolean(d.closed_for_checkout),
-        sincronizado_en: ahora,
-      });
+      const fila = filaTarifa(casa.id, d, ahora);
+      if (fila) filas.push(fila);
     }
   }
 
   await sql.begin(async (tx) => {
-    for (let i = 0; i < filas.length; i += 200) {
-      await tx`
-        insert into bnb.tarifas ${tx(filas.slice(i, i + 200) as any)}
-        on conflict (propiedad_id, fecha) do update set
-          precio = excluded.precio, moneda = excluded.moneda, disponible = excluded.disponible,
-          motivo = excluded.motivo, reserva_externa = excluded.reserva_externa, min_noches = excluded.min_noches,
-          cerrado_llegada = excluded.cerrado_llegada, cerrado_salida = excluded.cerrado_salida,
-          sincronizado_en = excluded.sincronizado_en`;
-    }
+    await guardarTarifas(tx as unknown as Sql, filas);
     await tx`delete from bnb.tarifas where fecha < current_date - 60`;
   });
   return filas.length;
+}
+
+function filaTarifa(propiedadId: string, d: any, ahora: string): Record<string, unknown> | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(d?.date ?? ""))) return null;
+  return {
+    propiedad_id: propiedadId,
+    fecha: d.date,
+    precio: d.price?.amount != null ? pesos(Number(d.price.amount)) : null,
+    moneda: d.price?.currency ? String(d.price.currency).toUpperCase() : null,
+    disponible: d.status?.available !== false,
+    motivo: d.status?.available === false ? (d.status?.reason ?? null) : null,
+    reserva_externa: d.reservation_id ? String(d.reservation_id) : null,
+    min_noches: d.min_stay ?? null,
+    cerrado_llegada: Boolean(d.closed_for_checkin),
+    cerrado_salida: Boolean(d.closed_for_checkout),
+    sincronizado_en: ahora,
+  };
+}
+
+async function guardarTarifas(sql: Sql, filas: Record<string, unknown>[]) {
+  for (let i = 0; i < filas.length; i += 200) {
+    await sql`
+      insert into bnb.tarifas ${sql(filas.slice(i, i + 200) as any)}
+      on conflict (propiedad_id, fecha) do update set
+        precio = excluded.precio, moneda = excluded.moneda, disponible = excluded.disponible,
+        motivo = excluded.motivo, reserva_externa = excluded.reserva_externa, min_noches = excluded.min_noches,
+        cerrado_llegada = excluded.cerrado_llegada, cerrado_salida = excluded.cerrado_salida,
+        sincronizado_en = excluded.sincronizado_en`;
+  }
+}
+
+// ---------- Cerrar y abrir noches en Hospitable ----------
+
+const ESTADOS_OCUPAN = ["confirmada", "nueva", "solicitud", "bloqueo"];
+
+function sumarDia(iso: string, n = 1): string {
+  const d = new Date(iso + "T12:00:00Z");
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+
+function nochesEntre(llegada: string, salida: string): string[] {
+  const noches: string[] = [];
+  for (let d = llegada; d < salida && noches.length < 400; d = sumarDia(d)) noches.push(d);
+  return noches;
+}
+
+async function diasHospitable(token: string, casa: string, desde: string, hasta: string): Promise<Map<string, any>> {
+  const c = await getH(token, `/properties/${casa}/calendar`, [
+    ["start_date", desde],
+    ["end_date", hasta],
+  ]);
+  const dias = Array.isArray(c.data?.days) ? c.data.days : [];
+  return new Map(dias.map((d: any) => [String(d.date), d]));
+}
+
+function errorEscritura(status: number, texto: string): Error {
+  if (status === 401 || status === 403) {
+    return new Error(
+      "El token de Hospitable no tiene permiso para cambiar el calendario. En Hospitable crea un token con lectura y escritura y conéctalo de nuevo en Configuración."
+    );
+  }
+  return new Error(`Hospitable no aceptó el cambio (${status}): ${texto.slice(0, 300)}`);
+}
+
+// PUT /properties/{uuid}/calendar con hasta 60 días por llamada. Solo se manda la fecha y la disponibilidad:
+// el precio y las demás reglas de la noche no se tocan.
+async function cambiarDisponibilidad(token: string, casa: string, fechas: string[], disponible: boolean) {
+  const url = `${API}/properties/${casa}/calendar`;
+  const enviar = (cuerpo: unknown) =>
+    fetch(url, {
+      method: "PUT",
+      headers: { Authorization: `Bearer ${token}`, Accept: "application/json", "Content-Type": "application/json" },
+      body: JSON.stringify(cuerpo),
+    });
+  for (let i = 0; i < fechas.length; i += 60) {
+    const dias = fechas.slice(i, i + 60).map((date) => ({ date, available: disponible }));
+    let r = await enviar({ dates: dias });
+    if (r.status === 400 || r.status === 422) {
+      // Rechazado sin cambiar nada. Los clientes de la API no coinciden en el nombre de la lista: se prueba una vez con "data".
+      const primero = await r.text();
+      r = await enviar({ data: dias });
+      if (!r.ok) throw errorEscritura(r.status, `${primero} | ${await r.text()}`);
+    } else if (!r.ok) {
+      throw errorEscritura(r.status, await r.text());
+    }
+  }
+}
+
+async function bloqueoHospitable(sql: Sql, reservaId: string, liberar: boolean) {
+  const cred = await leer(sql, "hospitable_token");
+  if (!cred?.token) throw new Error("Hospitable no está conectado. Conéctalo en Configuración.");
+  const token = cred.token as string;
+
+  const [r] = await sql`
+    select r.id, r.estado, r.hospitable_id, r.beds24_id, r.propiedad_id,
+           r.check_in::text as llegada, r.check_out::text as salida,
+           r.noches_cerradas_hospitable::text[] as cerradas,
+           p.hospitable_property_id as casa
+    from bnb.reservas r left join bnb.propiedades p on p.id = r.propiedad_id
+    where r.id = ${reservaId}`;
+  if (!r) throw new Error("No encontré esa reserva");
+  if (r.hospitable_id || r.beds24_id) throw new Error("Esta reserva viene de una plataforma: sus noches ya están cerradas allá.");
+  if (!r.casa) throw new Error("Esta casa no está enlazada con Hospitable.");
+
+  const cerradas: string[] = r.cerradas ?? [];
+  const deseadas = liberar || !ESTADOS_OCUPAN.includes(r.estado) ? [] : nochesEntre(r.llegada, r.salida);
+  const todas = [...new Set([...cerradas, ...deseadas])].sort();
+  const vacio = { cerradas: [] as string[], ya_cerradas: [] as string[], abiertas: [] as string[], sin_confirmar: [] as string[], no_abiertas: [] as string[] };
+  if (!todas.length) return vacio;
+
+  const desde = todas[0];
+  const hasta = sumarDia(todas[todas.length - 1]); // un día de más por si el final del rango no se incluye
+  const antes = await diasHospitable(token, r.casa, desde, hasta);
+  const libre = (d: string) => antes.has(d) && antes.get(d).status?.available !== false;
+
+  // Cerrar solo las noches que hoy están a la venta. Las que ya estaban cerradas (otra reserva, un bloqueo hecho en Hospitable) no se tocan.
+  const cerrar = deseadas.filter(libre);
+  const yaCerradas = deseadas.filter((d) => !libre(d) && !cerradas.includes(d));
+  // Abrir solo las que Propertia cerró, que ya no se necesitan y que siguen como bloqueo (no si ya entró una reserva)
+  const abrir = cerradas.filter((d) => {
+    if (deseadas.includes(d)) return false;
+    const dia = antes.get(d);
+    return dia && dia.status?.available === false && !dia.reservation_id && String(dia.status?.reason ?? "").toUpperCase() === "BLOCKED";
+  });
+  const noAbiertas = cerradas.filter((d) => !deseadas.includes(d) && !abrir.includes(d) && d >= new Date().toISOString().slice(0, 10));
+
+  if (cerrar.length) await cambiarDisponibilidad(token, r.casa, cerrar, false);
+  if (abrir.length) await cambiarDisponibilidad(token, r.casa, abrir, true);
+
+  // Comprobar en Hospitable lo que quedó (puede tardar unos segundos en reflejarse)
+  let despues = antes;
+  let pendientes = [...cerrar, ...abrir];
+  for (let intento = 0; intento < 3 && pendientes.length; intento++) {
+    if (intento) await new Promise((ok) => setTimeout(ok, 2000));
+    despues = await diasHospitable(token, r.casa, desde, hasta);
+    pendientes = [
+      ...cerrar.filter((d) => despues.get(d)?.status?.available !== false),
+      ...abrir.filter((d) => despues.get(d)?.status?.available === false),
+    ];
+  }
+
+  // Lo que Propertia tiene cerrado de esta reserva: lo que sigue sirviendo, más lo que acaba de cerrar
+  const quedan = [...new Set([...cerradas.filter((d) => deseadas.includes(d) || noAbiertas.includes(d)), ...cerrar])].sort();
+  const lista = `{${quedan.join(",")}}`;
+  await sql`update bnb.reservas set noches_cerradas_hospitable = ${lista}::date[] where id = ${r.id}`;
+
+  const ahora = new Date().toISOString();
+  const filas = [...despues.values()].map((d) => filaTarifa(r.propiedad_id, d, ahora)).filter(Boolean) as Record<string, unknown>[];
+  if (filas.length) await guardarTarifas(sql, filas);
+
+  return {
+    cerradas: cerrar.filter((d) => !pendientes.includes(d)),
+    ya_cerradas: yaCerradas,
+    abiertas: abrir.filter((d) => !pendientes.includes(d)),
+    sin_confirmar: pendientes,
+    no_abiertas: noAbiertas,
+  };
 }
 
 // TRM oficial (Superintendencia Financiera) desde datos.gov.co; trae lo que falte desde 2025
@@ -180,7 +321,7 @@ async function cargarTRM(sql: Sql): Promise<number> {
 const monto = (x: any) => Number(x?.amount ?? 0) || 0;
 
 function normalizar(s: string) {
-  return s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+  return s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 }
 
 // Asigna automáticamente una casa de Hospitable a cada casa de la app cuando el nombre coincide sin ambigüedad
@@ -369,6 +510,12 @@ Deno.serve(async (req) => {
     }
     if (cuerpo.accion === "sincronizar") {
       return respuesta(await sincronizar(sql));
+    }
+    if (cuerpo.accion === "bloqueo_hospitable") {
+      if (m.rol !== "admin") return respuesta({ error: "Solo un admin puede cerrar o abrir noches en Hospitable" }, 403);
+      const id = String(cuerpo.reserva_id ?? "");
+      if (!/^[0-9a-f-]{36}$/i.test(id)) return respuesta({ error: "Falta la reserva" }, 400);
+      return respuesta(await bloqueoHospitable(sql, id, cuerpo.liberar === true));
     }
     if (cuerpo.accion === "trm") {
       return respuesta({ trm_cargadas: await cargarTRM(sql) });
