@@ -496,10 +496,6 @@ async function responderResena(sql: Sql, token: string, resenaId: string, texto:
   return { respondida: true };
 }
 
-// ---------- Guías de las casas ----------
-
-// Hospitable guarda (y envía a Airbnb) dirección, horarios, wifi, acceso, manual, reglas y barrio.
-// bnb.guia_desde_hospitable solo llena los campos vacíos: no pisa lo que el equipo editó.
 // ---------- Traducción de mensajes al español ----------
 
 const TRADUCTOR = `Traduces mensajes entre huéspedes y anfitriones de alquiler vacacional en Cartagena de Indias, Colombia, al español de Colombia.
@@ -587,6 +583,10 @@ async function traducirMensajes(sql: Sql, pendientes: { id: string; cuerpo: stri
   return traducidos;
 }
 
+// ---------- Guías de las casas ----------
+
+// Hospitable guarda (y envía a Airbnb) dirección, horarios, wifi, acceso, manual, reglas y barrio.
+// bnb.guia_desde_hospitable solo llena los campos vacíos: no pisa lo que el equipo editó.
 async function importarGuias(sql: Sql, token: string) {
   const casas = await sql`select id, nombre, hospitable_property_id from bnb.propiedades where hospitable_property_id is not null`;
   let guias = 0;
