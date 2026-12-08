@@ -93,9 +93,74 @@ function etiquetaOrigen(origen: string | null) {
   }
 }
 
+// Ver los mensajes traducidos al español o en el idioma en que se escribieron. Se recuerda en este navegador.
+type IdiomaVista = "es" | "original";
+const CLAVE_IDIOMA = "propertia.inbox.idioma";
+
+function idiomaGuardado(): IdiomaVista {
+  try {
+    return localStorage.getItem(CLAVE_IDIOMA) === "original" ? "original" : "es";
+  } catch {
+    return "es";
+  }
+}
+
+const nombresIdioma = (() => {
+  try {
+    return new Intl.DisplayNames(["es"], { type: "language" });
+  } catch {
+    return null;
+  }
+})();
+
+function nombreIdioma(codigo: string | null) {
+  if (!codigo) return "otro idioma";
+  try {
+    return nombresIdioma?.of(codigo) ?? codigo;
+  } catch {
+    return codigo;
+  }
+}
+
+function SelectorIdioma({ valor, onCambio }: { valor: IdiomaVista; onCambio: (v: IdiomaVista) => void }) {
+  const opciones: { v: IdiomaVista; texto: string }[] = [
+    { v: "es", texto: "Español" },
+    { v: "original", texto: "Idioma original" },
+  ];
+  return (
+    <div className="flex items-center gap-2">
+      <span id="ver-mensajes" className="text-sm text-gris">
+        Ver mensajes en
+      </span>
+      <div role="radiogroup" aria-labelledby="ver-mensajes" className="inline-flex rounded-md border border-linea bg-white p-0.5">
+        {opciones.map((o) => (
+          <button
+            key={o.v}
+            role="radio"
+            aria-checked={valor === o.v}
+            onClick={() => onCambio(o.v)}
+            className={`rounded px-3 py-1 text-sm ${valor === o.v ? "bg-puerta font-semibold text-white" : "text-tinta hover:bg-fondo"}`}
+          >
+            {o.texto}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export default function Inbox() {
   const avisar = useAvisar();
   const [filtro, setFiltro] = useState<Filtro>("todas");
+  const [idioma, setIdiomaVista] = useState<IdiomaVista>(idiomaGuardado);
+  const cambiarIdioma = (v: IdiomaVista) => {
+    setIdiomaVista(v);
+    try {
+      localStorage.setItem(CLAVE_IDIOMA, v);
+    } catch {
+      /* el navegador no guarda preferencias: queda solo para esta visita */
+    }
+  };
   const hoy = hoyISO();
   const [buscar, setBuscar] = useState("");
   // Desde una reserva (calendario o lista) se llega con ?reserva=<id>
@@ -179,9 +244,12 @@ export default function Inbox() {
         titulo="Inbox"
         descripcion="Mensajes de Airbnb, Booking y Vrbo que llegan por Hospitable. El agente deja borradores; nada sale sin que alguien lo envíe."
         acciones={
-          <button className="btn btn-secundario" onClick={() => sincronizar(true)} disabled={sincronizando}>
-            {sincronizando ? "Actualizando…" : "Actualizar"}
-          </button>
+          <div className="flex flex-wrap items-center gap-3">
+            <SelectorIdioma valor={idioma} onCambio={cambiarIdioma} />
+            <button className="btn btn-secundario" onClick={() => sincronizar(true)} disabled={sincronizando}>
+              {sincronizando ? "Actualizando…" : "Actualizar"}
+            </button>
+          </div>
         }
       />
       {errorSync && (
@@ -265,7 +333,7 @@ export default function Inbox() {
                       <span className="mt-0.5 flex items-center gap-2">
                         <span className={`line-clamp-1 flex-1 text-sm ${c.no_leidos ? "text-tinta" : "text-gris"}`}>
                           {c.ultimo_remitente === "anfitrion" ? "Tú: " : ""}
-                          {c.ultimo_cuerpo || "(sin texto)"}
+                          {(idioma === "es" && c.ultimo_cuerpo_es) || c.ultimo_cuerpo || "(sin texto)"}
                         </span>
                         {c.borrador_pendiente && (
                           <span className="shrink-0 rounded bg-[#eef3f9] px-1.5 py-0.5 text-[0.7rem] font-semibold text-puerta">Borrador</span>
@@ -287,6 +355,7 @@ export default function Inbox() {
             <Hilo
               key={seleccionada.reserva_id}
               c={seleccionada}
+              idioma={idioma}
               onVolver={() => setAbierta(null)}
               onCambio={lista.recargar}
             />
@@ -314,7 +383,7 @@ export default function Inbox() {
   );
 }
 
-function Hilo({ c, onVolver, onCambio }: { c: Conversacion; onVolver: () => void; onCambio: () => void }) {
+function Hilo({ c, idioma, onVolver, onCambio }: { c: Conversacion; idioma: IdiomaVista; onVolver: () => void; onCambio: () => void }) {
   const avisar = useAvisar();
   const { puede } = useSesion();
   const [texto, setTexto] = useState("");
@@ -323,6 +392,11 @@ function Hilo({ c, onVolver, onCambio }: { c: Conversacion; onVolver: () => void
   const [sugiriendo, setSugiriendo] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const fin = useRef<HTMLDivElement>(null);
+  // Mensajes en los que se pidió ver la otra versión (original o traducción)
+  const [volteados, setVolteados] = useState<Set<string>>(new Set());
+  const [traduciendo, setTraduciendo] = useState(false);
+  const [errorTraduccion, setErrorTraduccion] = useState<string | null>(null);
+  const intentoTraduccion = useRef("");
 
   const hilo = useConsulta(async () => {
     const [m, b] = await Promise.all([
@@ -349,6 +423,55 @@ function Hilo({ c, onVolver, onCambio }: { c: Conversacion; onVolver: () => void
   useEffect(() => {
     fin.current?.scrollIntoView({ block: "end" });
   }, [hilo.datos?.mensajes.length]);
+
+  // En español: traduce (una sola vez, queda guardado) los mensajes que aún no tienen traducción
+  const faltanTraducir = (hilo.datos?.mensajes ?? []).filter((m) => !m.traducido_en && m.cuerpo?.trim()).length;
+  useEffect(() => {
+    if (idioma !== "es") {
+      intentoTraduccion.current = ""; // al volver a español se intenta de nuevo
+      return;
+    }
+    if (!faltanTraducir) return;
+    const clave = `${c.reserva_id}:${faltanTraducir}`;
+    if (intentoTraduccion.current === clave) return; // no reintentar en bucle si algo falla
+    intentoTraduccion.current = clave;
+    let vigente = true;
+    setTraduciendo(true);
+    setErrorTraduccion(null);
+    (async () => {
+      try {
+        for (let vuelta = 0; vuelta < 4; vuelta++) {
+          const r = await invocarMensajes<{ traducidos: number; pendientes: number }>({ accion: "traducir", reserva_id: c.reserva_id });
+          if (!vigente) return;
+          if (!r.pendientes || !r.traducidos) break;
+        }
+        if (vigente) {
+          hilo.recargar();
+          onCambio();
+        }
+      } catch (e) {
+        if (vigente) setErrorTraduccion(mensajeError(e));
+      } finally {
+        if (vigente) setTraduciendo(false);
+      }
+    })();
+    return () => {
+      vigente = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [idioma, c.reserva_id, faltanTraducir]);
+
+  // Al cambiar el selector general, todos los mensajes siguen la nueva elección
+  useEffect(() => setVolteados(new Set()), [idioma]);
+
+  function voltear(id: string) {
+    setVolteados((v) => {
+      const n = new Set(v);
+      if (n.has(id)) n.delete(id);
+      else n.add(id);
+      return n;
+    });
+  }
 
   async function usarPlantilla(id: string) {
     const p = plantillas.datos?.find((x) => x.id === id);
@@ -444,12 +567,24 @@ function Hilo({ c, onVolver, onCambio }: { c: Conversacion; onVolver: () => void
       </header>
 
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto bg-fondo px-4 py-4">
+        {idioma === "es" && traduciendo && (
+          <p className="text-center text-xs text-gris" role="status">
+            Traduciendo al español…
+          </p>
+        )}
+        {idioma === "es" && errorTraduccion && (
+          <Aviso tipo="alerta">No se pudo traducir esta conversación: {errorTraduccion} Se muestra en el idioma original.</Aviso>
+        )}
         {hilo.cargando && !hilo.datos ? (
           <Cargando />
         ) : (
           (hilo.datos?.mensajes ?? []).map((m) => {
             const propio = m.remitente === "anfitrion";
             const origen = etiquetaOrigen(m.origen);
+            // Qué versión mostrar: la elegida arriba, salvo en los mensajes que se voltearon
+            const traducible = Boolean(m.texto_es);
+            const enEspanol = traducible && (idioma === "es") !== volteados.has(m.id);
+            const texto = enEspanol ? m.texto_es : m.cuerpo;
             return (
               <div key={m.id} className={`flex ${propio ? "justify-end" : "justify-start"}`}>
                 <div
@@ -457,7 +592,9 @@ function Hilo({ c, onVolver, onCambio }: { c: Conversacion; onVolver: () => void
                     propio ? "bg-puerta text-white" : "border border-linea bg-white text-tinta"
                   }`}
                 >
-                  <p className="whitespace-pre-wrap break-words">{m.cuerpo || "(sin texto)"}</p>
+                  <p className="whitespace-pre-wrap break-words" lang={enEspanol ? "es" : (m.idioma ?? undefined)}>
+                    {texto || "(sin texto)"}
+                  </p>
                   {(m.adjuntos ?? []).filter((a) => a?.url).map((a, i) => (
                     <a key={i} href={a.url} target="_blank" rel="noreferrer" className="mt-1 block text-xs underline">
                       {a.type === "video" ? "Ver video" : "Ver imagen"}
@@ -468,6 +605,18 @@ function Hilo({ c, onVolver, onCambio }: { c: Conversacion; onVolver: () => void
                       .filter(Boolean)
                       .join(", ")}
                   </p>
+                  {traducible && (
+                    <p className={`mt-0.5 text-[0.7rem] ${propio ? "text-white/70" : "text-gris"}`}>
+                      {enEspanol ? `Traducido del ${nombreIdioma(m.idioma)}. ` : ""}
+                      <button
+                        type="button"
+                        onClick={() => voltear(m.id)}
+                        className={`font-semibold underline ${propio ? "text-white" : "text-puerta"}`}
+                      >
+                        {enEspanol ? "Ver original" : "Ver en español"}
+                      </button>
+                    </p>
+                  )}
                 </div>
               </div>
             );

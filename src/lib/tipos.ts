@@ -134,6 +134,7 @@ export interface Conversacion {
   borrador_pendiente: boolean;
   archivada: boolean;
   destacada: boolean;
+  ultimo_cuerpo_es?: string | null; // vista previa traducida al español, si ya se tradujo
 }
 
 export interface Mensaje {
@@ -145,6 +146,9 @@ export interface Mensaje {
   cuerpo: string;
   adjuntos: { type?: string; url?: string }[];
   enviado_en: string;
+  idioma: string | null; // idioma original detectado al traducir
+  texto_es: string | null; // traducción al español (null si ya está en español o falta traducir)
+  traducido_en: string | null;
 }
 
 export interface Borrador {
