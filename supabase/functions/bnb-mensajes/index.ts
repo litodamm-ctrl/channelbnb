@@ -15,13 +15,17 @@
 // Con el encabezado x-cron-secreto (tarea de supabase/migrations/20261206000200_bnb_tareas_programadas.sql):
 //   { "accion": "cron" } -> mensajes nuevos, borradores automáticos y mensajes automáticos si están activos
 //
-// La clave de OpenAI y el token de Hospitable viven en bnb.integraciones, que solo lee el servidor.
+// Proveedor (bnb.parametros 'canal'.proveedor): con "hospitable" todo va por Hospitable, como hasta hoy.
+// Con "beds24", los mensajes entran por bnb-beds24-sync y "enviar" sale por Beds24 (POST /bookings/messages).
+//
+// La clave de OpenAI y los tokens de Hospitable y Beds24 viven en bnb.integraciones, que solo lee el servidor.
 // El agente nunca envía: deja borradores que una persona revisa y envía.
 
 import { createClient } from "npm:@supabase/supabase-js@2";
 import postgres from "npm:postgres@3";
 
 const API = "https://public.api.hospitable.com/v2";
+const BEDS24 = "https://api.beds24.com/v2";
 const OPENAI = "https://api.openai.com/v1";
 
 const cors = {
@@ -58,6 +62,27 @@ async function guardarIntegracion(sql: Sql, clave: string, valor: unknown) {
   await sql`
     insert into bnb.integraciones (clave, valor) values (${clave}, ${sql.json(valor as any)})
     on conflict (clave) do update set valor = excluded.valor, actualizado_en = now()`;
+}
+
+async function proveedor(sql: Sql): Promise<"hospitable" | "beds24"> {
+  const cfg = (await leer(sql, "parametros", "canal")) ?? {};
+  return cfg.proveedor === "beds24" ? "beds24" : "hospitable";
+}
+
+// Mismo esquema de tokens que bnb-beds24-sync: refresh token guardado, token de 24 h en caché
+async function tokenBeds24(sql: Sql): Promise<string> {
+  const cache = await leer(sql, "integraciones", "beds24_token");
+  if (cache?.token && cache?.expira && Date.parse(cache.expira) > Date.now() + 60_000) return cache.token;
+  const cred = await leer(sql, "integraciones", "beds24_refresh");
+  if (!cred?.refreshToken) throw new ErrorUsuario("Beds24 no está conectado. Conéctalo en Configuración > Beds24.");
+  const r = await fetch(`${BEDS24}/authentication/token`, { headers: { refreshToken: cred.refreshToken, accept: "application/json" } });
+  const cuerpo = await r.json().catch(() => ({}));
+  if (!r.ok || !cuerpo.token) throw new Error(`Beds24 rechazó el refresh token (${r.status})`);
+  await guardarIntegracion(sql, "beds24_token", {
+    token: cuerpo.token,
+    expira: new Date(Date.now() + Number(cuerpo.expiresIn ?? 3600) * 1000).toISOString(),
+  });
+  return cuerpo.token;
 }
 
 async function tokenHospitable(sql: Sql): Promise<string> {
@@ -210,19 +235,41 @@ async function enviar(
   const cuerpo = String(texto ?? "").trim();
   if (!cuerpo) throw new ErrorUsuario("Escribe el mensaje.");
   if (cuerpo.length > 5000) throw new ErrorUsuario("El mensaje es demasiado largo (máximo 5.000 caracteres).");
-  const [r] = await sql`select id, hospitable_id, estado from bnb.reservas where id = ${reservaId}`;
-  if (!r?.hospitable_id) throw new ErrorUsuario("Esta reserva no viene de Hospitable: escríbele al huésped por otro medio.");
+  const [r] = await sql`select id, hospitable_id, beds24_id, estado from bnb.reservas where id = ${reservaId}`;
+  if (!r) throw new ErrorUsuario("No encontré la reserva.");
 
-  const res = await hospitable(token, "POST", `/reservations/${r.hospitable_id}/messages`, [], { body: cuerpo });
-  if (res.status === 401 || res.status === 403) {
-    throw new ErrorUsuario(
-      "Hospitable no dejó enviar el mensaje. El token necesita permiso de escritura: crea uno con Read y Write y cámbialo en Configuración > Hospitable.",
-    );
+  let referencia: string;
+  let externo: string;
+  if ((await proveedor(sql)) === "beds24") {
+    if (!r.beds24_id) throw new ErrorUsuario("Esta reserva no está en Beds24: escríbele al huésped por otro medio.");
+    // Beds24 solo deja escribir en reservas de canales (Airbnb, Booking.com, Expedia...)
+    const res = await fetch(`${BEDS24}/bookings/messages`, {
+      method: "POST",
+      headers: { token: await tokenBeds24(sql), accept: "application/json", "Content-Type": "application/json" },
+      body: JSON.stringify([{ bookingId: Number(r.beds24_id), message: cuerpo }]),
+    });
+    const datos = await res.json().catch(() => ({}));
+    const primero = Array.isArray(datos) ? datos[0] : datos;
+    if (!res.ok || primero?.success === false) {
+      throw new Error(`Beds24 no envió el mensaje (${res.status}): ${JSON.stringify(primero?.errors ?? datos).slice(0, 300)}`);
+    }
+    // VERIFICAR: Beds24 devuelve el id del mensaje nuevo en new.id; con él no se duplica al sincronizar
+    const idBeds24 = primero?.new?.id ?? primero?.id ?? null;
+    referencia = idBeds24 ? String(idBeds24) : crypto.randomUUID();
+    externo = idBeds24 ? `b24:${idBeds24}` : `app:${referencia}`;
+  } else {
+    if (!r.hospitable_id) throw new ErrorUsuario("Esta reserva no viene de Hospitable: escríbele al huésped por otro medio.");
+    const res = await hospitable(token, "POST", `/reservations/${r.hospitable_id}/messages`, [], { body: cuerpo });
+    if (res.status === 401 || res.status === 403) {
+      throw new ErrorUsuario(
+        "Hospitable no dejó enviar el mensaje. El token necesita permiso de escritura: crea uno con Read y Write y cámbialo en Configuración > Hospitable.",
+      );
+    }
+    if (res.status === 429) throw new ErrorUsuario("Hospitable permite 2 mensajes por minuto por reserva. Espera un momento y vuelve a enviar.");
+    if (!res.ok) throw new Error(`Hospitable respondió ${res.status}: ${JSON.stringify(res.datos).slice(0, 300)}`);
+    referencia = res.datos?.data?.sent_reference_id ?? res.datos?.sent_reference_id ?? crypto.randomUUID();
+    externo = "app:" + referencia;
   }
-  if (res.status === 429) throw new ErrorUsuario("Hospitable permite 2 mensajes por minuto por reserva. Espera un momento y vuelve a enviar.");
-  if (!res.ok) throw new Error(`Hospitable respondió ${res.status}: ${JSON.stringify(res.datos).slice(0, 300)}`);
-
-  const referencia = res.datos?.data?.sent_reference_id ?? res.datos?.sent_reference_id ?? crypto.randomUUID();
   const enviadoPor = actor.tipo === "miembro" ? actor.id : null;
   const autor = actor.tipo === "miembro" ? actor.nombre : "Mensaje automático";
   await sql.begin(async (tx) => {
@@ -231,7 +278,7 @@ async function enviar(
       values (${r.id}, ${cuerpo}, ${opciones.origen}, ${opciones.automatizacionId ?? null}, ${opciones.borradorId ?? null}, ${referencia}, ${enviadoPor})`;
     await tx`
       insert into bnb.mensajes (reserva_id, externo_id, remitente, origen, autor, cuerpo, enviado_en, referencia_envio)
-      values (${r.id}, ${"app:" + referencia}, 'anfitrion', 'app', ${autor}, ${cuerpo}, now(), ${referencia})
+      values (${r.id}, ${externo}, 'anfitrion', 'app', ${autor}, ${cuerpo}, now(), ${referencia})
       on conflict (externo_id) do nothing`;
     if (opciones.borradorId) await tx`update bnb.borradores set estado = 'enviado' where id = ${opciones.borradorId}`;
     await tx`update bnb.borradores set estado = 'descartado' where reserva_id = ${r.id} and estado = 'pendiente'`;
@@ -384,7 +431,14 @@ async function mensajesAutomaticos(sql: Sql, token: string, maximo = 20) {
   let enviados = 0;
   try {
     const due = await sql`
-      select p.automatizacion_id, p.reserva_id, a.cuerpo
+      select p.automatizacion_id, p.reserva_id,
+        -- Versión en español si el huésped escribe en español (o, sin mensajes aún, si su teléfono es de Colombia)
+        case when a.cuerpo_es is not null and coalesce(
+          (select m.idioma like 'es%' from bnb.mensajes m
+            where m.reserva_id = p.reserva_id and m.remitente = 'huesped' and m.idioma is not null
+            order by m.enviado_en desc limit 1),
+          (select r.telefono like '+57%' from bnb.reservas r where r.id = p.reserva_id),
+          false) then a.cuerpo_es else a.cuerpo end as cuerpo
       from bnb.automatizaciones_programadas(now() - interval '24 hours', now()) p
       join bnb.automatizaciones a on a.id = p.automatizacion_id
       where p.activa and not p.enviado
@@ -633,18 +687,24 @@ Deno.serve(async (req) => {
 
     switch (accion) {
       case "cron": {
-        const token = await tokenHospitable(sql);
-        const cambios = await sincronizarCambios(sql, token, 40);
+        // Con Beds24 los mensajes entran por bnb-beds24-sync; aquí quedan el agente, los automáticos y la traducción
+        const conBeds24 = (await proveedor(sql)) === "beds24";
+        const token = conBeds24 ? "" : await tokenHospitable(sql);
+        const cambios = conBeds24 ? { proveedor: "beds24" } : await sincronizarCambios(sql, token, 40);
         const borradores = await borradoresAutomaticos(sql, 5);
         const automaticos = await mensajesAutomaticos(sql, token, 20);
         const traducidos = await traducirRecientes(sql, 45).catch((e) => ({ error: String(e?.message ?? e) }));
-        // Reseñas: una vez por hora
+        // Reseñas de Hospitable: una vez por hora
         let resenas = null;
         const minuto = new Date().getUTCMinutes();
-        if (minuto < 5) resenas = await sincronizarResenas(sql, token).catch((e) => ({ error: String(e?.message ?? e) }));
+        if (!conBeds24 && minuto < 5) resenas = await sincronizarResenas(sql, token).catch((e) => ({ error: String(e?.message ?? e) }));
         return respuesta({ cambios, borradores, automaticos, traducidos, resenas });
       }
       case "sincronizar": {
+        if ((await proveedor(sql)) === "beds24") {
+          const borradores = await borradoresAutomaticos(sql, 3).catch(() => 0);
+          return respuesta({ proveedor: "beds24", borradores });
+        }
         const token = await tokenHospitable(sql);
         if (cuerpo.reserva_id) return respuesta({ mensajes: await sincronizarReserva(sql, token, String(cuerpo.reserva_id)) });
         const cambios = await sincronizarCambios(sql, token, 40);
@@ -653,7 +713,7 @@ Deno.serve(async (req) => {
         return respuesta({ ...cambios, borradores });
       }
       case "enviar": {
-        const token = await tokenHospitable(sql);
+        const token = (await proveedor(sql)) === "beds24" ? "" : await tokenHospitable(sql);
         return respuesta(
           await enviar(sql, token, actor, String(cuerpo.reserva_id ?? ""), cuerpo.texto, {
             borradorId: cuerpo.borrador_id ?? null,

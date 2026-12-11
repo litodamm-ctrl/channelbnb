@@ -3,7 +3,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { datosDe, useConsulta, useSesion } from "../lib/sesion";
 import { invocar, mensajeError, supabase } from "../lib/supabase";
 import { colorFachada, deISO, dinero, fecha, fechaHora, hoyISO, inicioMes, nombreMes, sumarDias, sumarMeses } from "../lib/formato";
-import type { HuecoAjuste, PrecioCasa, Reserva, Tarifa } from "../lib/tipos";
+import type { ComparacionPrecio, HuecoAjuste, PrecioCasa, Reserva, Tarifa } from "../lib/tipos";
 import { Aviso, Campo, Cargando, EncabezadoPagina, Modal, Pestanas, Seccion, SelectorMes, Vacio, useAvisar } from "../components/ui";
 import { AvisoSinFuente, FormReservaManual, ListaReservas, ModalReserva, useAccionesReservas } from "../components/Reservas";
 
@@ -347,9 +347,10 @@ function Precios({ casaInicial }: { casaInicial: string | null }) {
   const hoy = hoyISO();
 
   const { datos, cargando, recargar } = useConsulta(async () => {
-    const [p, t] = await Promise.all([
+    const [p, t, c] = await Promise.all([
       supabase.from("precios").select("*").eq("propiedad_id", casa).maybeSingle(),
       supabase.from("tarifas").select("*").eq("propiedad_id", casa).gte("fecha", hoy).lte("fecha", sumarDias(hoy, 59)).order("fecha"),
+      supabase.rpc("comparar_precios", { p_propiedad: casa, p_desde: hoy, p_dias: 60 }),
     ]);
     const config = datosDe(p) as PrecioCasa | null;
     setF(
@@ -365,28 +366,41 @@ function Precios({ casaInicial }: { casaInicial: string | null }) {
     );
     setTemporadas((config?.temporadas ?? []).map((t) => ({ ...t, pct: String(t.pct) })));
     setUltima({ dias: config?.ultima_hora?.dias != null ? String(config.ultima_hora.dias) : "", pct: config?.ultima_hora?.pct != null ? String(config.ultima_hora.pct) : "" });
-    return { config, tarifas: datosDe(t) as Tarifa[] };
+    // Si la función todavía no existe en la base (migración sin aplicar), la tabla sigue mostrando Hospitable
+    const sugeridos = new Map(((c.error ? [] : c.data ?? []) as ComparacionPrecio[]).map((n) => [n.fecha, n.sugerido]));
+    return { config, tarifas: datosDe(t) as Tarifa[], sugeridos };
   }, [casa]);
 
+  // El precio sugerido lo calcula la base (bnb.precio_sugerido) con las reglas guardadas
   function sugerido(fechaISO: string): number | null {
-    const base = Number(f.base);
-    if (!base) return null;
-    let precio = base;
-    const dia = deISO(fechaISO).getDay();
-    if (dia === 5 || dia === 6) precio *= 1 + (Number(f.fin_semana_pct) || 0) / 100;
-    for (const t of temporadas) {
-      if (t.desde && t.hasta && fechaISO >= t.desde && fechaISO <= t.hasta) precio *= 1 + (Number(t.pct) || 0) / 100;
-    }
-    const dias = Number(ultima.dias);
-    const pct = Number(ultima.pct);
-    if (dias > 0 && pct > 0) {
-      const faltan = Math.round((deISO(fechaISO).getTime() - deISO(hoy).getTime()) / 86_400_000);
-      if (faltan <= dias) precio *= 1 - pct / 100;
-    }
-    if (f.minimo && precio < Number(f.minimo)) precio = Number(f.minimo);
-    if (f.maximo && precio > Number(f.maximo)) precio = Number(f.maximo);
-    return Math.round(precio);
+    const v = datos?.sugeridos.get(fechaISO);
+    return v != null ? Number(v) : null;
   }
+
+  async function calibrar() {
+    if (datos?.config && !window.confirm("Esto reemplaza las reglas de esta casa por las que salen de los precios actuales de Hospitable. ¿Seguir?")) return;
+    setGuardando(true);
+    const { data, error } = await supabase.rpc("calibrar_precios", { p_propiedad: casa, p_guardar: true });
+    setGuardando(false);
+    if (error) return avisar(mensajeError(error), "error");
+    const err = (data as { error_mediano_pct?: number } | null)?.error_mediano_pct;
+    avisar(err != null ? `Reglas copiadas de Hospitable. Diferencia típica por noche: ${err} %` : "Reglas copiadas de Hospitable");
+    recargar();
+  }
+
+  const DIAS_LARGOS = ["dom", "lun", "mar", "mié", "jue", "vie", "sáb"];
+  const resumenCalibrado = datos?.config?.calibrado_en
+    ? [
+        Object.entries(datos.config.dias_semana ?? {})
+          .filter(([, v]) => Math.abs(Number(v)) >= 3)
+          .map(([d, v]) => `${DIAS_LARGOS[Number(d)]} ${Number(v) > 0 ? "+" : ""}${v} %`)
+          .join(", "),
+        (datos.config.anticipacion ?? []).map((a) => `a ${a.hasta_dias} días ${a.pct > 0 ? "+" : ""}${a.pct} %`).join(", "),
+        datos.config.ocupacion?.objetivo != null
+          ? `ocupación objetivo ${datos.config.ocupacion.objetivo} %, ajuste hasta ±${datos.config.ocupacion.max_pct ?? 10} %`
+          : "",
+      ].filter(Boolean)
+    : [];
 
   async function guardar(e: FormEvent) {
     e.preventDefault();
@@ -486,15 +500,28 @@ function Precios({ casaInicial }: { casaInicial: string | null }) {
               </span>
             </Campo>
 
+            {resumenCalibrado.length > 0 && (
+              <Aviso tipo="info">
+                Copiado de Hospitable el {fechaHora(datos!.config!.calibrado_en!)}: {resumenCalibrado.join("; ")}.
+                {datos?.config?.calibracion?.error_mediano_pct != null && ` Diferencia típica por noche: ${datos.config.calibracion.error_mediano_pct} %.`}
+                {" "}Con días de la semana copiados, el recargo de fin de semana de arriba no se usa.
+              </Aviso>
+            )}
+
             {admin ? (
-              <button className="btn btn-primario" disabled={guardando}>{guardando ? "Guardando…" : "Guardar precios"}</button>
+              <div className="flex flex-wrap gap-2">
+                <button className="btn btn-primario" disabled={guardando}>{guardando ? "Guardando…" : "Guardar precios"}</button>
+                <button type="button" className="btn btn-secundario" disabled={guardando} onClick={calibrar} title="Saca base, días, temporadas y descuento por anticipación de los precios actuales de Hospitable">
+                  Copiar curva de Hospitable
+                </button>
+              </div>
             ) : (
               <p className="text-gris">Solo un administrador cambia los precios.</p>
             )}
           </form>
         </Seccion>
 
-        <Seccion titulo="Próximos 60 días: Hospitable frente al sugerido">
+        <Seccion titulo="Próximos 60 días: Hospitable frente al sugerido (reglas guardadas)">
           {cargando && !datos ? (
             <Cargando />
           ) : (

@@ -271,4 +271,21 @@ export interface PrecioCasa {
   temporadas: { nombre: string; desde: string; hasta: string; pct: number }[];
   ultima_hora: { dias?: number; pct?: number };
   estadia_larga: { noches?: number; pct?: number };
+  dias_semana?: Record<string, number>; // "0" = domingo … "6" = sábado, % sobre la base
+  anticipacion?: { hasta_dias: number; pct: number }[];
+  ocupacion?: { objetivo?: number; ventana?: number; max_pct?: number; dentro_de_dias?: number };
+  redondeo?: number;
+  calibrado_en?: string | null;
+  calibracion?: { error_mediano_pct?: number; muestras?: number } | null;
+}
+
+// Una noche de bnb.comparar_precios: precio publicado hoy frente al que calcula Propertia
+export interface ComparacionPrecio {
+  fecha: string;
+  actual: number | null;
+  sugerido: number | null;
+  diferencia_pct: number | null;
+  disponible: boolean;
+  min_noches: number | null;
+  detalle: Record<string, unknown> | null;
 }
