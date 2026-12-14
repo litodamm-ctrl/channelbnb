@@ -457,12 +457,24 @@ async function sincronizar(sql: Sql) {
     tarifasError = e instanceof Error ? e.message : String(e);
   }
 
+  // Precios sugeridos de Propertia (modo sombra): se recalculan con las reservas y los precios recién traídos
+  let precios: number | null = null;
+  let preciosError: string | null = null;
+  try {
+    const [p] = await sql`select bnb.calcular_precios() as n`;
+    precios = Number(p?.n ?? 0);
+  } catch (e) {
+    preciosError = e instanceof Error ? e.message : String(e);
+  }
+
   await guardar(sql, "hospitable_ultima_sync", { fecha: inicio });
   const asignadas = new Set(casas.map((c: any) => c.hospitable_property_id));
   return {
     reservas_recibidas: recibidas,
     tarifas_recibidas: tarifas,
     tarifas_error: tarifasError,
+    precios_calculados: precios,
+    precios_error: preciosError,
     casas_sincronizadas: casas.length,
     propiedades_sin_asignar: lista.filter((p) => !asignadas.has(p.id)),
     sincronizado_en: inicio,
